@@ -48,7 +48,7 @@ Filtros Todos/Abiertos/No resueltos/Verificados con conteo ✅; tabla que se api
 Lista de sesiones ✅ → informe en papel: datos de máquina, pruebas con estado **Realizada/Pendiente/Sugerida**, evidencia, conclusión, pie con advertencias. Copiar texto ✅; Exportar PDF ⏳.
 
 ## 11. Configuración
-Agrupada estilo Apple: biblioteca (carpeta 🔸, OCR ✅, reindexar 🔸), respaldo (automático ✅, ahora 🔸, restaurar 🔸), IA (modo ✅, clave 🔸, consentimiento ✅, local ⏳), apariencia (tema oscuro/claro ✅, auditoría ✅), acerca de.
+Agrupada estilo Apple: biblioteca (carpeta 🔸, OCR ✅ (español + inglés, sin conexión), reindexar 🔸), respaldo (automático ✅, ahora 🔸, restaurar 🔸), IA (modo ✅, clave 🔸, consentimiento ✅, local ⏳), apariencia (tema oscuro/claro ✅, auditoría ✅), acerca de.
 
 ## Estados cubiertos
 Vacío (cola, búsqueda sin resultados, código sin evidencia, sin casos), carga (pasos en curso con indicador), éxito (avisos), error (archivo dañado), sin red (chip y barra de estado cambian solos), IA no configurada.

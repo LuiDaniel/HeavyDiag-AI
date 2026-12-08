@@ -7,9 +7,9 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 | | Fase | Estado |
 |---|---|---|
 | 01 | Interfaz y estructura | ✅ Prototipo visual terminado |
-| **02** | **Base de datos persistente** | ✅ **App de escritorio con SQLite real, respaldo y restauración verificados** (esta entrega) |
-| 03 | Importación inteligente de manuales | 🟡 Real: validar, SHA-256, duplicados, copia verificada, candidatos por nombre. Falta: extraer texto, OCR, revisiones |
-| 04 | Biblioteca y buscador universal | 🟡 Biblioteca real (filtros, clasificación auditada, abrir original). Falta: índice FTS5 del contenido |
+| 02 | Base de datos persistente | ✅ App de escritorio con SQLite real, respaldo y restauración verificados |
+| **03** | **Importación inteligente de manuales** | ✅ **Texto por página, OCR español + inglés, clasificación con evidencia, multimodelo, nuevas revisiones** (esta entrega) |
+| 04 | Biblioteca y buscador universal | 🟡 Biblioteca real y texto ya indexado en FTS5. Falta: buscar en el contenido con cita de página |
 | 05 | Asistente conectado con IA | 🟡 Modo manual real (copiar/pegar, respuesta “no verificada”). Falta: API en línea con clave segura |
 | 06 | Motor de diagnóstico | ⬜ Pendiente |
 | 07 | Diagramas inteligentes | ⬜ Visor diseñado; trazado automático pendiente |
@@ -37,13 +37,16 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 - Pruebas automáticas: 19 (incluye T04, T07, T10, T12, T14, T15 y T17) — `npm test`.
 - **Entregable:** el programa `app/dist/HeavyDiag AI-win32-x64/HeavyDiag AI.exe` (doble clic) y su código en `app/`.
 
-### 03 · Importación inteligente
-- Cola no bloqueante, cancelable y reanudable; arrastrar y soltar, archivos y carpetas.
-- SHA-256, duplicados exactos vs. nuevas revisiones.
-- Extracción de texto por página (PDFium) y OCR para escaneos (Tesseract, español + inglés).
-- Candidatos de modelo/tipo/serie/idioma con evidencia y fuerza (débil/media/fuerte).
-- Alta automática de modelos solo con evidencia explícita.
-- Pruebas: T03–T08, T12.
+### 03 · Importación inteligente ✅
+- Cola no bloqueante, cancelable y **reanudable** (lo pendiente se procesa al reabrir); arrastrar y soltar, archivos y carpetas.
+- SHA-256: duplicados exactos vs. **nuevas revisiones** de la misma publicación (la anterior se conserva con sus páginas y referencias).
+- Extracción de texto por página en un hilo auxiliar: PDF.js para PDF, DOCX y TXT; **OCR con Tesseract (español + inglés)** para páginas escaneadas e imágenes, con confianza por página. Sin conexión.
+- Candidatos de tipo, idioma, publicación, revisión, modelo y serie, cada uno con método, fuerza (débil/media/fuerte), página y frase. Ver D25.
+- Alta automática de modelos solo con evidencia explícita (fabricante + tipo de equipo + modelo escritos en el documento), como provisional.
+- Interfaz: 7 pasos con progreso real, estado del texto, evidencia citada, Confirmar modelo, Reprocesar, Cancelar lectura y visor de texto por página.
+- Copia de seguridad automática de la base antes de cada migración.
+- Pruebas: T03, T05, T06, T07, T08, T12 + reanudación, DOCX/TXT, OCR desactivado y migración (33 en total).
+- **Entregable:** `HeavyDiag AI.exe` v0.3.0, verificado en Windows 11 con extracción y OCR dentro del programa empaquetado.
 
 ### 04 · Biblioteca y buscador universal
 - Índice FTS5 sin acentos; resultados con documento, revisión y página.
@@ -101,3 +104,5 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 Se mantienen T01–T17 del kit original ([kit_original/docs/ACEPTACION.md](../kit_original/docs/ACEPTACION.md)). El prototipo cubre visualmente T02, T04, T12, T13, T14, T15 y T16.
 
 **Fase 02 — ejecutadas en Windows 11 con `npm test` (núcleo de la app real):** T04 duplicado con otro nombre, T07 corrección de clasificación con auditoría, T10 persistencia al reabrir, T12 archivo dañado aislado y reintento, T14 sin claves en la base, T15 sin valores esperados sin evidencia, T17 respaldo y restauración con hashes (y rechazo de un respaldo alterado). T01, T03, T05, T06, T08, T09, T11, T13 y T16 dependen de las fases 03–07.
+
+**Fase 03 — ejecutadas en Windows 11 con `npm test` y repetidas dentro del `.exe` empaquetado:** T03 PDF con texto + página escaneada e imagen (texto, OCR con confianza, original intacto, indexado en FTS5), T05 modelo nuevo creado como provisional solo con fabricante y tipo escritos (y no creado sin ellos), T06 multimodelo en revisión, documento ambiguo “sin clasificar” y serie solo como candidata, T07 corrección y reproceso sin perder la decisión del técnico, T08 nueva revisión con la anterior conservada (y una revisión más antigua importada después no cambia la vigente), T12 PDF ilegible aislado y cancelación durante el OCR con reintento.

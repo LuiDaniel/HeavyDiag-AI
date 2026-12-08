@@ -21,6 +21,7 @@ const clients = new Set();
 const broadcast = (ev, data) => { for (const res of clients) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`); };
 core.importer.on('progress', r => broadcast('import:progress', r));
 core.importer.on('job', j => broadcast('import:job', j));
+core.importer.on('revision', r => broadcast('doc:progress', r));
 
 /* Puente equivalente a preload.js, pero por HTTP. */
 const SHIM = `'use strict';
@@ -35,7 +36,7 @@ const SHIM = `'use strict';
   });
   const es = new EventSource('/api/events');
   const cbs = {};
-  ['import:progress', 'import:job', 'toast'].forEach(ch => es.addEventListener(ch, e => (cbs[ch] || []).forEach(cb => cb(JSON.parse(e.data)))));
+  ['import:progress', 'import:job', 'doc:progress', 'toast'].forEach(ch => es.addEventListener(ch, e => (cbs[ch] || []).forEach(cb => cb(JSON.parse(e.data)))));
   const no = () => Promise.reject(new Error('Disponible solo en la app de escritorio.'));
   window.hd = {
     runtime: 'web', call,

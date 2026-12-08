@@ -33,5 +33,29 @@ const { devDependencies, scripts, ...runtimePkg } = pkg;
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify(runtimePkg, null, 2));
 fs.cpSync(path.join(root, 'src'), path.join(app, 'src'), { recursive: true });
 
+// Dependencias de producción (lectura de PDF, OCR y dibujo de páginas), copiadas desde node_modules
+// tal cual las instaló npm: sin descargar nada. La lista sale de "npm ls --omit=dev".
+const { execSync } = require('node:child_process');
+const nm = path.join(root, 'node_modules');
+// (npm puede ocultar parte de la ruta absoluta; se usa solo lo que va después de "node_modules").
+const MARK = path.sep + 'node_modules' + path.sep;
+const deps = execSync('npm ls --omit=dev --parseable --all', { cwd: root, encoding: 'utf8' })
+  .split(/\r?\n/).map(s => s.trim()).filter(p => p.includes(MARK)).map(p => p.slice(p.indexOf(MARK) + MARK.length));
+if (!deps.length) throw new Error('npm no listó dependencias de producción.');
+for (const rel of deps) {
+  const dir = path.join(nm, rel);
+  if (!fs.existsSync(dir)) throw new Error('Falta la dependencia instalada: ' + rel);
+  fs.cpSync(dir, path.join(app, 'node_modules', rel), { recursive: true, filter: src => path.relative(dir, src).split(path.sep)[0] !== 'node_modules' });
+}
+// Poda de lo que la app no usa: compilación moderna/visor/tipos de PDF.js, mapas de fuente
+// y los datos de idioma "4.0.0" completos (se usan los "4.0.0_best_int").
+const appNm = path.join(app, 'node_modules');
+for (const p of ['pdfjs-dist/build', 'pdfjs-dist/web', 'pdfjs-dist/types', '@tesseract.js-data/spa/4.0.0', '@tesseract.js-data/eng/4.0.0'])
+  fs.rmSync(path.join(appNm, p), { recursive: true, force: true });
+const prune = dir => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) prune(f); else if (e.name.endsWith('.map')) fs.rmSync(f); } };
+prune(appNm);
+for (const need of ['pdfjs-dist/legacy/build/pdf.mjs', 'pdfjs-dist/standard_fonts', '@napi-rs/canvas-win32-x64-msvc', '@tesseract.js-data/spa/4.0.0_best_int/spa.traineddata.gz', '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz', 'tesseract.js-core'])
+  if (!fs.existsSync(path.join(appNm, need))) throw new Error('Falta en el paquete: ' + need);
+
 const size = dir => fs.readdirSync(dir, { withFileTypes: true }).reduce((a, e) => a + (e.isDirectory() ? size(path.join(dir, e.name)) : fs.statSync(path.join(dir, e.name)).size), 0);
 console.log(`Listo: ${path.join(out, exe)} (${Math.round(size(out) / 1048576)} MB en total)`);

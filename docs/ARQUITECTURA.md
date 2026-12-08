@@ -21,7 +21,7 @@
                  └──────────────┘
 ```
 
-## Tecnología (fase 02, en uso)
+## Tecnología (fase 03, en uso)
 
 | Capa | Elección | Motivo |
 |---|---|---|
@@ -30,14 +30,16 @@
 | Base | **SQLite 3.54 + FTS5** vía `node:sqlite` (incluido en Electron/Node 24) | Un archivo, sin servidor, sin módulos nativos que compilar. |
 | Hash | SHA-256 por streaming (`node:crypto`) | Archivos grandes sin cargarlos en memoria. |
 | Informes | `printToPDF` de Chromium (A4) | PDF local, sin dependencias. |
-| Pruebas | `node --test` | Integrado; sin librerías externas. |
+| Texto de PDF | **PDF.js 6.5.438** (Apache-2.0), compilación `legacy` | JavaScript puro, sin compilar. Ver D22. |
+| OCR | **tesseract.js 7.0.0** (WebAssembly, Apache-2.0) + datos spa/eng `4.0.0_best_int` incluidos | Sin conexión y sin descargas. Ver D23. |
+| Páginas escaneadas a imagen | **@napi-rs/canvas 1.2.1** (MIT, binario precompilado) | Dibuja la página a 300 ppp para el OCR. |
+| Hilo de extracción | `worker_threads` (`src/core/extract/worker.js`) | La ventana no se congela; cancelar termina el hilo. Ver D24. |
+| Pruebas | `node --test` | Integrado; los PDF, imágenes y DOCX de prueba se generan sintéticos en la propia prueba. |
 
 Previstas para fases siguientes (por comprobar en el equipo antes de fijarlas, regla del kit):
 
 | Capa | Propuesta | Fase |
 |---|---|---|
-| Texto de PDF | PDF.js (Apache 2.0) en un proceso auxiliar | 03 |
-| OCR | Tesseract 5 (spa + eng) como proceso auxiliar | 03 |
 | Credenciales | `safeStorage` de Electron (DPAPI de Windows) | 05 |
 | IA en línea | API oficial configurable, con `ConsentGate` | 05 |
 | IA local | llama.cpp (GGUF) | 08 |
@@ -50,18 +52,23 @@ app/
   package.json            npm start · npm test · npm run web
   src/core/               núcleo sin Electron (se prueba con node --test)
     db.js                 abrir base, PRAGMAs, migraciones, transacciones anidadas
-    migrations/           0001_esquema_inicial.sql · 0002_catalogo_inicial.sql
+    migrations/           0001_esquema_inicial.sql · 0002_catalogo_inicial.sql · 0003_extraccion.sql
     system.js             ajustes (rechaza claves secretas) y auditoría
     catalog.js            fabricantes, modelos, variantes, máquinas
     documents.js          biblioteca, clasificación, candidatos
-    importer.js           cola: validar → SHA-256 → duplicado → copiar → registrar
+    importer.js           cola: validar → SHA-256 → duplicado → copiar → registrar → extraer → clasificar → indexar
+    classifier.js         reglas puras: tipo, idioma, publicación, revisión, modelos, series (con evidencia)
+    extract/index.js      lanza la extracción en un hilo; promesa cancelable
+    extract/worker.js     PDF.js · OCR (Tesseract) · DOCX · TXT
     sessions.js           casos, notas, códigos, mediciones con seguridad
     backup.js             respaldo, verificación y restauración
     index.js              createCore(): une todo y expone la API
   src/main/               proceso principal: ventana, diálogos, IPC, PDF
   src/renderer/           interfaz (index.html, app.js, styles.css, app.css, icons.js)
   scripts/web.js          servidor SOLO de desarrollo (127.0.0.1) con la misma API
-  test/core.test.js       pruebas del núcleo con fixtures sintéticos
+  test/core.test.js       pruebas del núcleo (fase 02)
+  test/fase03.test.js     extracción, OCR, clasificación y revisiones
+  test/fixtures.js        genera PDF, imágenes y DOCX sintéticos
 ```
 
 ## Módulos del dominio
@@ -91,7 +98,7 @@ Archivo ─► Validar (extensión, tamaño, firma %PDF) ─► SHA-256
         ─► Indexar (FTS5, transacción) ─► Biblioteca actualizada
 ```
 
-La importación corre en el proceso principal con E/S asíncrona, archivo por archivo; la ventana recibe el progreso por eventos (`import:progress`, `import:job`). La extracción de texto y el OCR (fase 03) irán en un proceso auxiliar para no bloquear la app.
+La importación corre en el proceso principal con E/S asíncrona, archivo por archivo; la extracción de texto y el OCR corren en un **hilo auxiliar** por documento. La ventana recibe el progreso por eventos (`import:progress`, `import:job` y `doc:progress`, este último también al reprocesar o al reanudar lo pendiente al abrir la app). Si la lectura falla, el original ya está guardado y el documento queda con estado “error”, listo para reprocesar.
 
 ## IA y privacidad
 1. La IA no accede a archivos: solo recibe fragmentos que el dominio selecciona (máx. 3) y el usuario aprueba.

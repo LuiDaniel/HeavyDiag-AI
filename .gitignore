@@ -8,6 +8,7 @@ app/.dev-data/
 *.db-wal
 *.db-shm
 *.antes-de-restaurar-*
+*.antes-de-migrar-*
 
 # Configuración local de herramientas
 .claude/

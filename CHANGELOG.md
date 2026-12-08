@@ -1,5 +1,28 @@
 # Cambios
 
+## v0.3.0 — 2026-12-07
+**Fase 03 · Importación inteligente** — la app lee el contenido de los documentos.
+
+### Agregado
+- Extracción de texto por página en un **hilo auxiliar** (la ventana no se congela): PDF con PDF.js, DOCX y TXT; páginas sin capa de texto e imágenes con **OCR (Tesseract, español + inglés)**, con su confianza. Funciona sin conexión: los datos de idioma vienen dentro del programa.
+- Pipeline de importación de 7 pasos visibles: validar → SHA-256 → copiar original → registrar → **extraer texto** (con “OCR: página i de n”) → **clasificar** → **indexar** (páginas y fragmentos en FTS5).
+- Clasificación con evidencia: tipo, idioma, número de publicación, revisión, modelos y series, cada uno con método, fuerza (débil/media/fuerte), página y frase literal.
+- Documentos multimodelo (“Aplica a: …”) asociados como **provisionales** hasta que el técnico confirme; los ambiguos quedan “sin clasificar” pero consultables.
+- Alta automática de un modelo **solo** si el documento escribe el fabricante y el tipo de equipo junto al modelo; queda “provisional · detectado en documento”, con su evidencia y auditoría.
+- Series detectadas solo como candidatas “por confirmar”: nunca se crean rangos de serie solos.
+- **Nuevas revisiones**: mismo número de publicación con otro contenido → se agrega al mismo documento, se decide la vigente comparando revisiones y las anteriores se conservan con sus páginas y referencias.
+- Biblioteca: estado del texto (texto / OCR con confianza / sin texto / error), modelos “por confirmar”, evidencia citada, **Confirmar modelo**, **Reprocesar** y **Cancelar lectura**.
+- Detalles del documento: revisiones (vigente e historial), clasificación automática completa y **visor del texto de cada página**.
+- Reanudación: lo que quedó pendiente al cerrar la app se procesa al volver a abrirla.
+- **Copia automática de la base antes de aplicar una migración** (`heavydiag.db.antes-de-migrar-vN-…`).
+- Migración `0003_extraccion` (estado de procesamiento por revisión e índices).
+- 14 pruebas nuevas (33 en total): T03, T05, T06, T07 ampliada, T08, T12 (PDF ilegible y cancelación durante OCR), reanudación, DOCX/TXT, OCR desactivado y respaldo previo a migrar.
+- El programa empaquetado incluye las librerías de lectura y OCR (`npm run empaquetar`) y se verificó dentro del propio `.exe`.
+
+### Cambiado
+- Configuración → OCR ya está activo (español + inglés); si se desactiva, las páginas escaneadas quedan “sin texto”.
+- Reprocesar nunca deshace una clasificación validada por el técnico.
+
 ## v0.2.0 — 2026-12-07
 **Fase 02 · Base de datos persistente** — primera app de escritorio real (Windows).
 

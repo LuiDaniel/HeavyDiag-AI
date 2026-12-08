@@ -4,7 +4,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const unwrap = async p => { const r = await p; if (r && r.error) throw new Error(r.error); return r ? r.value : undefined; };
-const EVENTS = ['import:progress', 'import:job', 'toast'];
+const EVENTS = ['import:progress', 'import:job', 'doc:progress', 'toast'];
 
 contextBridge.exposeInMainWorld('hd', {
   runtime: 'escritorio',

@@ -41,6 +41,8 @@ function createWindow() {
   });
   win.webContents.once('did-finish-load', async () => {
     if (SCREENSHOT) return takeScreenshot();
+    const mig = core.api.snapshot().migrationBackup;
+    if (mig) send('toast', { text: 'Base de datos actualizada a la nueva versión. Se guardó una copia previa por seguridad.', tone: 'ok' });
     try {
       const r = await core.autoBackupIfDue();
       if (r) send('toast', { text: `Respaldo automático creado (${r.files} archivos verificados)`, tone: 'ok' });
@@ -123,6 +125,7 @@ app.whenReady().then(() => {
   }
   core.importer.on('progress', row => send('import:progress', row));
   core.importer.on('job', j => send('import:job', j));
+  core.importer.on('revision', r => send('doc:progress', r));
   registerIpc();
   createWindow();
 });

@@ -385,3 +385,18 @@ CREATE INDEX ix_codes_code          ON fault_codes(code);
 CREATE INDEX ix_audit_entity        ON audit_log(entity, entity_id);
 
 INSERT INTO schema_migrations(version, name) VALUES (1, 'esquema_inicial');
+
+
+-- ═══════════════════════════════════════════════════════════════════
+-- Migración 0003 — estado de lectura de texto / OCR por revisión (fase 03)
+-- ═══════════════════════════════════════════════════════════════════
+ALTER TABLE document_revisions ADD COLUMN process_status TEXT NOT NULL DEFAULT 'pendiente'
+  CHECK (process_status IN ('pendiente','procesando','listo','error','cancelado'));
+ALTER TABLE document_revisions ADD COLUMN process_progress TEXT;     -- “OCR: página 3 de 40”
+ALTER TABLE document_revisions ADD COLUMN process_error TEXT;
+ALTER TABLE document_revisions ADD COLUMN processed_at TEXT;
+ALTER TABLE document_revisions ADD COLUMN processor_version TEXT;    -- versión del extractor y del clasificador
+CREATE INDEX ix_revisions_process   ON document_revisions(process_status);
+CREATE INDEX ix_documents_publication ON documents(publication_no);
+CREATE INDEX ix_evidence_revision   ON evidence_refs(revision_id);
+INSERT INTO schema_migrations(version, name) VALUES (3, 'extraccion');

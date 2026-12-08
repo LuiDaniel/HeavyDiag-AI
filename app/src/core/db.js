@@ -36,12 +36,21 @@ function tx(db, fn) {
   }
 }
 
-function migrate(db) {
+/** Aplica las migraciones pendientes. Si la base ya tenía datos (versión > 0) y hay migraciones
+ *  por aplicar, antes guarda una copia consistente junto a la base: heavydiag.db.antes-de-migrar-vN-… */
+function migrate(db, file) {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY, name TEXT NOT NULL,
     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))`);
   const current = db.prepare('SELECT COALESCE(MAX(version),0) AS v FROM schema_migrations').get().v;
   const applied = [];
+  const pending = listMigrations().filter(m => m.version > current);
+  if (file && current > 0 && pending.length) {
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    const copy = `${file}.antes-de-migrar-v${current}-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+    db.prepare('VACUUM INTO ?').run(sqlPath(copy));
+    db.migrationBackup = copy;
+  }
   for (const m of listMigrations()) {
     if (m.version <= current) continue;
     const sql = fs.readFileSync(m.file, 'utf8');
@@ -68,7 +77,7 @@ function openDb(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(sqlPath(file));
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
-  const applied = migrate(db);
+  const applied = migrate(db, file);
   db.file = file;
   db.appliedMigrations = applied;
   return db;

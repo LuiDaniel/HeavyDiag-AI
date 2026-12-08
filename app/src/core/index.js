@@ -11,8 +11,9 @@ const { documentsRepo, KINDS } = require('./documents');
 const { sessionsRepo, UNITS } = require('./sessions');
 const { Importer } = require('./importer');
 const backup = require('./backup');
+const { ensureLangDir } = require('./extract');
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.3.0';
 
 function defaultDirs() {
   const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
@@ -38,13 +39,14 @@ function createCore(opts = {}) {
     catalog = catalogRepo(db, audit);
     documents = documentsRepo(db, audit, libraryPath);
     sessions = sessionsRepo(db, audit, technician);
-    const listeners = importer ? importer.rawListeners('progress') : [];
-    const jobListeners = importer ? importer.rawListeners('job') : [];
-    importer = new Importer(db, audit, libraryPath);
-    listeners.forEach(l => importer.on('progress', l));
-    jobListeners.forEach(l => importer.on('job', l));
+    const listeners = importer ? Object.fromEntries(['progress', 'job', 'revision'].map(ev => [ev, importer.rawListeners(ev)])) : {};
+    if (importer) importer.close();
+    importer = new Importer(db, audit, libraryPath, { ocrEnabled: () => settings.get('ocr', true) !== false, langDir: () => ensureLangDir(dataDir) });
+    for (const [ev, ls] of Object.entries(listeners)) ls.forEach(l => importer.on(ev, l));
+    if (db.migrationBackup) audit.log('base.migrada', 'schema_migrations', String(schemaVersion(db)), null, { versiones: db.appliedMigrations, copia: db.migrationBackup });
     importer.recoverInterrupted();
     fs.mkdirSync(libraryPath(), { recursive: true });
+    if (opts.autoProcess !== false) importer.resumePending();
   }
   wire();
 
@@ -67,6 +69,7 @@ function createCore(opts = {}) {
         settings: { ...st, libraryPath: libraryPath(), backupDir: backupPath(), activeMachine: activeMachineId() },
         paths: { dataDir, dbFile, libraryPath: libraryPath(), backupDir: backupPath() },
         dbSize,
+        migrationBackup: db.migrationBackup || null,
         lastBackup,
         manufacturers: catalog.manufacturers(),
         models: catalog.models(),
@@ -76,6 +79,7 @@ function createCore(opts = {}) {
         faultCodeCount: db.prepare('SELECT COUNT(*) AS n FROM fault_codes').get().n,
         activity: audit.recent(12),
         imports: importer.recent(),
+        processing: db.prepare(`SELECT COUNT(*) AS n FROM document_revisions WHERE process_status IN ('pendiente','procesando')`).get().n,
         kinds: KINDS,
         units: Object.keys(UNITS)
       };
@@ -122,6 +126,11 @@ function createCore(opts = {}) {
     documentPath: id => documents.absolutePath(id),
     documentRevisions: id => documents.revisions(id),
     documentHistory: id => audit.forEntity('documents', id),
+    documentPages: id => documents.pages(id),
+    documentPageText: (revisionId, pageIndex) => documents.pageText(revisionId, pageIndex),
+    documentCandidates: id => documents.candidates(id),
+    reprocessDocument: id => { importer.reprocess(id); return true; },
+    cancelProcessing: id => importer.cancelDocument(id),
     // Importación
     importFiles: (files, source) => { const r = importer.start(files, source); return { jobId: r.jobId, itemIds: r.itemIds }; },
     cancelImport: jobId => importer.cancel(jobId),
@@ -152,7 +161,7 @@ function createCore(opts = {}) {
     verifyBackup: dir => backup.verifyBackup(dir),
     restoreBackup: async dir => {
       const r = await backup.restoreBackup({ dir, dbFile, libraryPath: libraryPath(), currentSchema: schemaVersion(db),
-        closeDb: () => db.close(), openDb: wire });
+        closeDb: () => { importer.close(); db.close(); }, openDb: wire });
       audit.log('respaldo.restaurado', 'backups', dir, null, r.counts);
       return r;
     },
@@ -174,7 +183,7 @@ function createCore(opts = {}) {
     get importer() { return importer; },
     get db() { return db; },
     dbFile, dataDir, autoBackupIfDue,
-    close() { try { db.close(); } catch {} }
+    close() { try { importer.close(); db.close(); } catch {} }
   };
 }
 

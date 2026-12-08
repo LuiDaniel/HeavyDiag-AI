@@ -98,6 +98,54 @@ const tag = st => { const [c, l, i] = STATUS[st] || ['', st, 'info']; return `<s
 const pend = t => `<span class="pend">${ic('info')}${t}</span>`;
 const docIcon = (d, x = '') => { const e = (d.original_name || '').split('.').pop().toUpperCase().slice(0, 4) || 'DOC'; return `<div class="doc-ic ${e === 'PDF' ? '' : 'img'} ${x}">${esc(e)}</div>`; };
 const empty = (icon, title, text, action = '') => `<div class="empty"><div class="ic">${ic(icon)}</div><b>${title}</b><p>${text}</p>${action}</div>`;
+
+/* ───────── Texto extraído, clasificación y evidencia (fase 03) ───────── */
+const FIELD_L = { modelo: 'Modelo', variante: 'Variante', serie: 'Serie', tipo: 'Tipo', idioma: 'Idioma', revision: 'Revisión', publicacion: 'Publicación' };
+const METHOD_L = { nombre_archivo: 'nombre de archivo', texto_portada: 'texto de la portada', tabla_aplicabilidad: 'línea de aplicabilidad', ocr: 'OCR', regla: 'regla', ia: 'IA', usuario: 'técnico' };
+const STRENGTH_L = { debil: ['', 'débil'], media: ['info', 'media'], fuerte: ['ok', 'fuerte'] };
+const LANG_L = { es: 'Español', en: 'Inglés', pt: 'Portugués' };
+const SOURCE_L = { texto: 'Texto', ocr: 'OCR', ninguno: 'Sin texto' };
+/** Valor legible de un candidato; los modelos que no existen en la base se marcan como no registrados. */
+function candValue(c) {
+  if (c.field === 'modelo') return c.value.split(',').map(v => v.startsWith('nuevo:') ? `${esc(v.slice(6).split('|')[0])} <span class="faint">(modelo no registrado)</span>` : model(v) ? modelLabel(v) : esc(v)).join(', ');
+  if (c.field === 'tipo') return esc(D.kinds[c.value] || c.value);
+  if (c.field === 'idioma') return esc(LANG_L[c.value] || c.value);
+  return esc(c.value);
+}
+const strengthTag = s => { const [c, l] = STRENGTH_L[s] || ['', s]; return `<span class="tag ${c}">evidencia ${l}</span>`; };
+const quote = (page, text, max = 160) => text ? `<span class="quote">${page ? `pág. ${page} · ` : ''}«${esc(text.length > max ? text.slice(0, max) + '…' : text)}»</span>` : '';
+/** Estado del texto de la revisión vigente: en cola, procesando, texto, OCR, sin texto o error. */
+function textStatus(d) {
+  const s = d.process_status;
+  if (s === 'pendiente') return `<span class="tag" data-ts="${d.id}">${ic('history')}En cola para leer</span>`;
+  if (s === 'procesando') return `<span class="tag acc" data-ts="${d.id}"><i class="spin"></i>${esc(d.process_progress || 'Leyendo…')}</span>`;
+  if (s === 'error') return `<span class="tag warn" data-ts="${d.id}" title="${esc(d.process_error || '')}">${ic('alert')}Sin texto: error al leer</span>`;
+  if (s === 'cancelado') return `<span class="tag" data-ts="${d.id}">${ic('x')}Lectura cancelada</span>`;
+  const n = d.text_pages || 0;
+  const ocr = d.ocr_pages ? ` · ${d.ocr_pages} con OCR (${d.ocr_confidence ?? '?'} %)` : '';
+  if (d.text_layer === 'sin_texto') return `<span class="tag warn" data-ts="${d.id}">${ic('alert')}Sin texto legible</span>`;
+  if (d.text_layer === 'ocr') return `<span class="tag info" data-ts="${d.id}">${ic('doc')}OCR · ${n} pág. (${d.ocr_confidence ?? '?'} %)</span>`;
+  return `<span class="tag ok" data-ts="${d.id}">${ic('doc')}Texto · ${n} pág.${ocr}</span>`;
+}
+/** Modelos asociados: los provisionales (detectados automáticamente) se distinguen de los validados. */
+const modelTags = d => d.applicability.map(a => a.status === 'validado'
+  ? `<span class="tag">${modelLabel(a.model_id)}</span>`
+  : `<span class="tag warn" title="Detectado automáticamente; falta tu confirmación">${modelLabel(a.model_id)} · por confirmar</span>`).join('');
+const canConfirm = d => d.applicability.some(a => a.status === 'provisional') || d.candidates.some(c => c.field === 'modelo' && c.value.split(',').some(v => model(v)));
+const busy = d => ['pendiente', 'procesando'].includes(d.process_status);
+/** Líneas de evidencia y candidatos pendientes, para la biblioteca y la cola. */
+function evidenceLines(d) {
+  const out = [];
+  const ev = d.applicability.find(a => a.quote);
+  if (ev) out.push(`<p class="snip">Evidencia: ${quote(ev.page, ev.quote)}</p>`);
+  for (const c of d.candidates) {
+    if (c.field === 'modelo') out.push(`<p class="snip">Modelo propuesto: <b>${candValue(c)}</b> ${strengthTag(c.strength)} <span class="faint">· ${METHOD_L[c.method] || c.method}</span> ${quote(c.evidence_page, c.method === 'nombre_archivo' ? '' : c.evidence_text)}</p>`);
+    else if (c.field === 'serie') out.push(`<p class="snip">Serie por confirmar: <b class="mono">${esc(c.value)}</b> <span class="faint">· no se registra como rango hasta que la confirmes</span> ${quote(c.evidence_page, c.evidence_text)}</p>`);
+  }
+  if (d.process_status === 'error') out.push(`<p class="snip warn-t">${ic('alert')} ${esc(d.process_error || 'No se pudo leer el texto.')} El original está guardado; puedes reprocesar.</p>`);
+  else if (d.process_status === 'listo' && d.text_layer === 'sin_texto') out.push(`<p class="snip warn-t">${ic('alert')} No se encontró texto legible${D.settings.ocr === false ? '. El OCR está desactivado en Configuración.' : '.'}</p>`);
+  return out.join('');
+}
 const isMobile = () => $('#app').clientWidth <= 760;
 const art = m => excavator('#F2BD2B', '#C9951A');
 
@@ -196,11 +244,14 @@ VIEWS.inicio = () => {
       <div class="todo">${steps.map(([d, t, s, a], i) => `<button ${a} class="${d ? 'done' : ''}"><span class="n">${d ? ic('check') : i + 1}</span><span><b>${t}</b><small>${s}</small></span></button>`).join('')}</div></section>` : '';
   const attention = [];
   const unk = D.documents.filter(d => d.classification === 'desconocido').length;
-  const rev = D.documents.filter(d => d.classification === 'revision').length;
+  const rev = D.documents.filter(d => ['revision', 'provisional'].includes(d.classification)).length;
+  const revNode = D.documents.some(d => d.classification === 'revision') ? 'revision' : 'provisional';
+  const noText = D.documents.filter(d => d.process_status === 'error' || (d.process_status === 'listo' && d.text_layer === 'sin_texto')).length;
   const err = D.imports.filter(i => i.outcome === 'error').length;
-  if (rev) attention.push(`<button class="li" data-act="libNode" data-node="revision"><span class="ic info">${ic('alert')}</span><span class="tx"><b>${rev} documento${rev > 1 ? 's' : ''} con modelo propuesto</b><small>Confirma o corrige la clasificación</small></span>${ic('chev')}</button>`);
+  if (rev) attention.push(`<button class="li" data-act="libNode" data-node="${revNode}"><span class="ic info">${ic('alert')}</span><span class="tx"><b>${rev} documento${rev > 1 ? 's' : ''} por confirmar</b><small>Revisa el modelo detectado y su evidencia</small></span>${ic('chev')}</button>`);
   if (unk) attention.push(`<button class="li" data-act="libNode" data-node="desconocido"><span class="ic warn">${ic('tag')}</span><span class="tx"><b>${unk} documento${unk > 1 ? 's' : ''} sin clasificar</b><small>Asigna modelo y tipo</small></span>${ic('chev')}</button>`);
-  if (err) attention.push(`<button class="li" data-go="importar"><span class="ic warn">${ic('alert')}</span><span class="tx"><b>${err} archivo${err > 1 ? 's' : ''} no se importaron</b><small>Revisa el motivo y reintenta</small></span>${ic('chev')}</button>`);
+  if (err) attention.push(`<button class="li" data-go="importar"><span class="ic warn">${ic('alert')}</span><span class="tx"><b>${err > 1 ? err + ' archivos no se pudieron importar' : '1 archivo no se pudo importar'}</b><small>Revisa el motivo y reintenta</small></span>${ic('chev')}</button>`);
+  if (noText) attention.push(`<button class="li" data-act="libNode" data-node="todo"><span class="ic warn">${ic('doc')}</span><span class="tx"><b>${noText} documento${noText > 1 ? 's' : ''} sin texto legible</b><small>El original está guardado; puedes reprocesarlo</small></span>${ic('chev')}</button>`);
   if (!D.lastBackup && D.machines.length) attention.push(`<button class="li" data-act="backupNow"><span class="ic acc">${ic('backup')}</span><span class="tx"><b>Aún no hay respaldos</b><small>Crea uno ahora</small></span>${ic('chev')}</button>`);
   return `
   ${welcome}
@@ -274,7 +325,7 @@ const ACTIVITY = {
   'clasificacion.corregida': ['tag', 'info', a => `Clasificación guardada: ${a.after?.title || ''}`],
   'maquina.creada': ['excavator', 'acc', a => `Máquina agregada: ${a.after?.alias || ''}`],
   'maquina.editada': ['edit', '', a => `Máquina editada: ${a.after?.alias || ''}`],
-  'modelo.creado': ['excavator', '', a => `Modelo agregado: ${a.after?.name || ''}`],
+  'modelo.creado': ['excavator', '', a => `Modelo agregado: ${a.after?.name || ''}${a.after?.origen ? ' (provisional, detectado en un documento)' : ''}`],
   'variante.creada': ['excavator', '', a => `Variante agregada: ${a.after?.name || ''}`],
   'sesion.creada': ['pulse', 'info', a => `Caso iniciado: ${a.after?.title || ''}`],
   'sesion.estado': ['checkc', 'ok', a => `Caso marcado como ${(STATUS[a.after?.status] || [, a.after?.status])[1].toLowerCase()}`],
@@ -284,7 +335,11 @@ const ACTIVITY = {
   'informe.exportado': ['report', '', () => 'Informe exportado a PDF'],
   'ajuste.cambiado': ['gear', '', a => `Ajuste cambiado: ${a.entity_id}`],
   'biblioteca.ruta': ['folder', '', () => 'Carpeta de biblioteca cambiada'],
-  'fabricante.creado': ['tag', '', a => `Fabricante agregado: ${a.after?.name || ''}`]
+  'fabricante.creado': ['tag', '', a => `Fabricante agregado: ${a.after?.name || ''}${a.after?.origen ? ' (desde importación)' : ''}`],
+  'documento.procesado': ['doc', 'ok', a => `Texto extraído: ${a.after?.pages ?? 0} pág.${a.after?.ocrPages ? ` (${a.after.ocrPages} con OCR)` : ''}${a.after?.models?.length ? ' · modelo detectado' : ''}`],
+  'documento.sin_texto': ['alert', 'warn', a => `No se pudo leer el texto: ${a.after?.error || ''}`],
+  'revision.agregada': ['history', 'info', a => `Nueva revisión ${a.after?.revision || ''} de ${a.after?.publicacion || ''}${a.after?.vigente ? ' (vigente)' : ' (anterior, al historial)'}`],
+  'base.migrada': ['db', '', a => `Base de datos actualizada (copia previa guardada)`]
 };
 function activityRow(a) {
   const [i, tone, f] = ACTIVITY[a.action] || ['info', '', () => a.action];
@@ -307,7 +362,7 @@ VIEWS.maquinaria = () => {
       <div class="mlist">${list.map(m => `
         <button class="mitem" data-act="selModel" data-id="${m.id}" aria-current="${m.id === S.modelSel}">
           <span class="thumb">${art()}</span>
-          <span><b>${modelLabel(m.id)}</b><small>${esc(m.equipment_type)} · ${m.machine_count} máquina${m.machine_count === 1 ? '' : 's'}</small></span>
+          <span><b>${modelLabel(m.id)}</b><small>${m.created_from === 'importacion' ? '<span class="tag warn" style="height:18px;margin-right:4px" title="Creado automáticamente a partir de un documento; revisa sus datos">Detectado en documento</span>' : ''}${esc(m.equipment_type)} · ${m.machine_count} máquina${m.machine_count === 1 ? '' : 's'}</small></span>
         </button>`).join('') || '<p class="faint" style="padding:10px">Ningún modelo coincide.</p>'}
       </div>
       <button class="btn" style="width:100%;margin-top:12px" data-act="modelForm">${ic('plus')}Agregar modelo</button>
@@ -324,7 +379,7 @@ VIEWS.maquinaria = () => {
           ${mo.variants.length ? `<table><thead><tr><th>Variante</th><th>Rango de serie</th></tr></thead><tbody>
           ${mo.variants.map(v => `<tr><td><b>${esc(v.name)}</b></td><td>${v.ranges.length ? v.ranges.map(r => esc(r.prefix)).join(', ') : pend('Sin verificar')}</td></tr>`).join('')}
           </tbody></table>` : `<p class="faint" style="margin:0;padding:14px 18px;font-size:13px">Sin variantes registradas.</p>`}
-          <p class="faint" style="font-size:12px;margin:0;padding:10px 18px 14px">Los rangos de serie se completan solo con una fuente trazable (publicación, revisión y página) — fase 03.</p>
+          <p class="faint" style="font-size:12px;margin:0;padding:10px 18px 14px">Los rangos de serie solo se registran con una fuente trazable (publicación, revisión y página). Las series que encuentre la importación quedan como candidatas en la Biblioteca hasta que las confirmes.</p>
         </div>
         <div class="card"><div class="card-h"><h3>Sistemas</h3></div>
           <div class="chips" style="padding:14px">${mo.systems.map(s => `<span class="fchip" style="display:inline-flex;align-items:center">${esc(s)}</span>`).join('')}</div>
@@ -371,18 +426,19 @@ function hl(text, q) {
   return words.length ? t.replace(new RegExp('(' + words.join('|') + ')', 'gi'), '<mark>$1</mark>') : t;
 }
 function resultRow(d) {
-  const cand = d.candidates.find(c => c.field === 'modelo');
-  return `<div class="res">${docIcon(d)}
+  return `<div class="res" id="doc-${d.id}">${docIcon(d)}
     <div class="tx"><b>${hl(d.title, S.libQuery)}</b>
-      <div class="meta">${tag(d.classification)}${d.models.map(m => `<span class="tag">${modelLabel(m)}</span>`).join('')}
-        <span class="faint" style="font-size:12px">${esc(d.kind_label)}${d.revision_label ? ' · Rev. ' + esc(d.revision_label) : ''}${d.page_count ? ' · ' + d.page_count + ' pág.' : ''}${d.language ? ' · ' + esc(d.language.toUpperCase()) : ''}</span></div>
-      ${cand ? `<p class="snip">Modelo propuesto: <b>${cand.value.split(',').map(modelLabel).join(', ')}</b> <span class="faint">· evidencia débil (nombre de archivo)</span></p>` : ''}
+      <div class="meta">${tag(d.classification)}${modelTags(d)}${textStatus(d)}
+        <span class="faint" style="font-size:12px">${esc(d.kind_label)}${d.revision_label ? ' · Rev. ' + esc(d.revision_label) : ''}${d.revision_count > 1 ? ` (${d.revision_count} revisiones)` : ''}${d.page_count ? ' · ' + d.page_count + ' pág.' : ''}${d.language ? ' · ' + esc(d.language.toUpperCase()) : ''}</span></div>
+      ${evidenceLines(d)}
       <p class="snip faint mono" style="font-size:11.5px">${hl(d.original_name || '', S.libQuery)} · ${fmtSize(d.size_bytes)} · SHA-256 ${esc((d.sha256 || '').slice(0, 12))}… · ${fmtWhen(d.imported_at)}</p>
     </div>
     <div class="acts">
       <button class="btn sm" data-act="openDoc" data-id="${d.id}">${ic('ext')}Abrir original</button>
-      ${cand ? `<button class="btn sm primary" data-act="acceptCand" data-id="${d.id}">${ic('check')}Aceptar modelo</button>` : ''}
+      ${canConfirm(d) ? `<button class="btn sm primary" data-act="acceptCand" data-id="${d.id}">${ic('check')}Confirmar modelo</button>` : ''}
       <button class="btn sm ghost" data-act="classify" data-id="${d.id}">${ic('edit')}${d.classification === 'validado' ? 'Editar' : 'Clasificar'}</button>
+      ${busy(d) ? `<button class="btn sm ghost" data-act="cancelProc" data-id="${d.id}">${ic('x')}Cancelar lectura</button>`
+        : `<button class="btn sm ghost" data-act="reprocess" data-id="${d.id}">${ic('refresh')}Reprocesar</button>`}
       <button class="btn sm ghost" data-act="docInfo" data-id="${d.id}">${ic('info')}Detalles</button>
     </div></div>`;
 }
@@ -412,7 +468,7 @@ VIEWS.biblioteca = () => {
     </div></aside>
     <section>
       <label class="field" style="height:44px">${ic('search')}<input id="lq" placeholder="Buscar por título o nombre de archivo" value="${esc(S.libQuery)}"></label>
-      <p class="faint" style="font-size:12px;margin:8px 2px 14px">${ic('info')} La búsqueda dentro del texto de las páginas llega en la fase 04, cuando se extraiga el texto de los manuales.</p>
+      <p class="faint" style="font-size:12px;margin:8px 2px 14px">${ic('info')} El texto de cada página ya se extrae e indexa; la búsqueda dentro del contenido, con cita de página, llega en la fase 04.</p>
       <div class="sec-h"><span class="muted" style="font-size:13px">${list.length} documento${list.length === 1 ? '' : 's'}</span></div>
       <div class="card">${list.map(resultRow).join('') || empty('search', 'Sin resultados', 'Ningún documento coincide con este filtro o búsqueda.')}</div>
     </section>
@@ -421,7 +477,7 @@ VIEWS.biblioteca = () => {
 AFTER.biblioteca = () => { const q = $('#lq'); let t; q && q.addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { S.libQuery = e.target.value; rerenderKeepFocus('lq'); }, 120); }); };
 
 /* ═════════════ Importar ═════════════ */
-const STEPS = [['validar', 'Validar'], ['hash', 'SHA-256'], ['copiar', 'Copiar original'], ['registrar', 'Registrar']];
+const STEPS = [['validar', 'Validar'], ['hash', 'SHA-256'], ['copiar', 'Copiar original'], ['registrar', 'Registrar'], ['extraer', 'Extraer texto'], ['clasificar', 'Clasificar'], ['indexar', 'Indexar']];
 VIEWS.importar = () => `
   <div class="ph"><div><h1>Importar documentos</h1><p>Arrastra manuales, esquemas o fotos. No hace falta llenar datos antes: después confirmas el modelo.</p></div></div>
   <div class="drop" id="drop">
@@ -436,31 +492,45 @@ VIEWS.importar = () => `
   <div class="sec-h sec"><h2>Cola de importación</h2><span class="faint" style="font-size:12.5px" id="qCount">${qCount()}</span><span class="sp"></span>
     ${D.imports.some(i => !i.outcome) ? `<button class="btn sm ghost" data-act="cancelImports">Cancelar en curso</button>` : ''}
     ${D.imports.some(i => i.outcome) ? `<button class="btn sm ghost" data-act="clearQueue">Limpiar lista</button>` : ''}</div>
-  <div class="card" id="queue">${D.imports.length ? D.imports.map(queueItem).join('') : empty('upload', 'La cola está vacía', 'Cada archivo pasa por: validar formato, calcular su huella SHA-256, detectar duplicados, copiar el original a la biblioteca y registrarlo.')}</div>
-  <p class="faint" style="font-size:12px;margin-top:10px">${ic('info')} Extracción de texto, OCR de escaneos y clasificación por contenido: fase 03.</p>`;
+  <div class="card" id="queue">${D.imports.length ? D.imports.map(queueItem).join('') : empty('upload', 'La cola está vacía', 'Cada archivo pasa por: validar formato, calcular su huella SHA-256, detectar duplicados, copiar el original a la biblioteca, registrarlo, extraer su texto (con OCR si es un escaneo), clasificarlo e indexarlo.')}</div>
+  <p class="faint" style="font-size:12px;margin-top:10px">${ic('info')} El texto se extrae en este equipo, sin conexión: PDF, DOCX y TXT directamente; escaneos e imágenes con OCR en español e inglés. Lo que detecte la clasificación automática queda “por confirmar” hasta que lo revises, con la página y la frase que lo respaldan.</p>`;
 const qCount = () => D.imports.length ? `${D.imports.filter(q => q.outcome).length} de ${D.imports.length} procesados` : '';
+/** Avance dentro del paso “Extraer texto” según “página i de n”. */
+function qPercent(q, idx) {
+  const m = /página (\d+) de (\d+)/.exec(q.process_progress || '');
+  const inner = q.step === 'extraer' && m ? Math.min(1, Number(m[1]) / Number(m[2])) : .5;
+  return Math.round(Math.max(0, idx + inner) / STEPS.length * 100);
+}
 function queueItem(q) {
+  const ok = ['importado', 'nueva_revision'].includes(q.outcome);
+  const readFail = ok && q.process_status === 'error';
   const running = !q.outcome;
-  const icon = { error: 'alert', cancelado: 'x', duplicado: 'copy', importado: 'checkc' }[q.outcome] || 'file';
-  const tone = { error: 'warn', cancelado: '', duplicado: 'info', importado: 'ok' }[q.outcome] || 'acc';
+  const icon = readFail ? 'alert' : { error: 'alert', cancelado: 'x', duplicado: 'copy', importado: 'checkc', nueva_revision: 'history' }[q.outcome] || 'file';
+  const tone = readFail ? 'warn' : { error: 'warn', cancelado: '', duplicado: 'info', importado: 'ok', nueva_revision: 'info' }[q.outcome] || 'acc';
   const idx = STEPS.findIndex(s => s[0] === q.step);
-  const doneAll = q.outcome === 'importado';
+  const failAt = readFail ? STEPS.findIndex(s => s[0] === 'extraer') : -1;
   const pipe = STEPS.map(([k, l], i) => {
     let c = '';
-    if (doneAll || i < idx || (q.outcome === 'duplicado' && i <= 1)) c = 'done';
+    if (failAt >= 0) c = i < failAt ? 'done' : i === failAt ? 'fail' : '';
+    else if (ok || i < idx || (q.outcome === 'duplicado' && i <= 1)) c = 'done';
     else if (i === idx) c = running ? 'run' : (['error', 'cancelado'].includes(q.outcome) ? 'fail' : '');
-    return `<span class="${c}">${c === 'done' ? ic('check') : c === 'run' ? '<i class="spin"></i>' : c === 'fail' ? ic('x') : ''}${l}</span>`;
-  }).join('') + `<span>${ic('info')}Extraer texto · fase 03</span>`;
+    const label = c === 'run' && k === 'extraer' && q.process_progress ? `${l} · ${esc(q.process_progress)}` : l;
+    return `<span class="${c}">${c === 'done' ? ic('check') : c === 'run' ? '<i class="spin"></i>' : c === 'fail' ? ic('x') : ''}${label}</span>`;
+  }).join('');
   let extra = '';
   if (q.outcome === 'error' || q.outcome === 'cancelado') extra = `<div class="cand"><span class="tx"><b>${q.outcome === 'error' ? 'No se pudo importar:' : 'Cancelado.'}</b> ${esc(q.error_message || '')} ${q.outcome === 'error' ? 'Los demás archivos continúan.' : ''}</span><button class="btn sm" data-act="retry" data-id="${q.id}">${ic('refresh')}Reintentar</button></div>`;
   if (q.outcome === 'duplicado') extra = `<div class="cand"><span class="tx"><b>Duplicado exacto</b> de “${esc(q.duplicate_title || '')}”. Misma huella SHA-256: no se guarda una segunda copia.</span></div>`;
-  if (q.outcome === 'importado' && q.document_id) {
+  if (ok && q.document_id) {
     const d = doc(q.document_id);
     if (d) {
-      const cand = d.candidates.find(c => c.field === 'modelo');
-      extra = `<div class="cand"><span class="tx">${cand ? `Modelo propuesto: <b>${cand.value.split(',').map(modelLabel).join(', ')}</b> · evidencia débil (nombre de archivo)` : 'Sin modelo identificado'} ${tag(d.classification)}</span>
-        ${cand ? `<button class="btn sm primary" data-act="acceptCand" data-id="${d.id}">${ic('check')}Aceptar</button>` : ''}
-        <button class="btn sm" data-act="classify" data-id="${d.id}">${ic('edit')}${d.classification === 'validado' ? 'Editar' : 'Clasificar'}</button></div>`;
+      const head = q.outcome === 'nueva_revision'
+        ? `<span class="qhead"><b>Nueva revisión${q.revision_label ? ' ' + esc(q.revision_label) : ''}</b> de “${esc(d.title)}”${d.revision_id === q.revision_id ? ' · ahora es la vigente' : ' · es anterior a la vigente y queda en el historial'}. Las revisiones anteriores se conservan.</span>` : '';
+      const lines = evidenceLines(d) || (d.applicability.length || readFail ? '' : '<p class="snip faint">Sin modelo identificado en el texto: clasifícalo tú cuando quieras.</p>');
+      extra = `<div class="cand"><span class="tx">${head}<span class="meta">${tag(d.classification)}${modelTags(d)}${textStatus(d)}</span>${lines}</span>
+        ${canConfirm(d) ? `<button class="btn sm primary" data-act="acceptCand" data-id="${d.id}">${ic('check')}Confirmar</button>` : ''}
+        ${readFail ? `<button class="btn sm" data-act="reprocess" data-id="${d.id}">${ic('refresh')}Reprocesar</button>` : ''}
+        <button class="btn sm" data-act="classify" data-id="${d.id}">${ic('edit')}${d.classification === 'validado' ? 'Editar' : 'Clasificar'}</button>
+        <button class="btn sm ghost" data-act="docInfo" data-id="${d.id}">${ic('info')}Detalles</button></div>`;
     }
   }
   return `<div class="qitem" id="q-${q.id}">
@@ -468,7 +538,7 @@ function queueItem(q) {
       <span class="tx"><b>${esc(q.name)}</b><small>${esc(q.path)}${q.sha256 ? ` · <span class="mono">SHA-256 ${esc(q.sha256.slice(0, 8))}…${esc(q.sha256.slice(-4))}</span>` : ''}</small></span>
     </div>
     <div class="pipe">${pipe}</div>
-    ${running ? `<div class="bar"><i style="width:${Math.round(Math.max(0, idx + .5) / STEPS.length * 100)}%"></i></div>` : ''}
+    ${running ? `<div class="bar"><i style="width:${qPercent(q, idx)}%"></i></div>` : ''}
     ${extra}</div>`;
 }
 AFTER.importar = () => {
@@ -489,13 +559,24 @@ async function startImport(files, source) {
   if (S.view !== 'importar') go('importar'); else render();
 }
 /* Progreso en vivo desde el proceso principal */
-let importRefresh;
+let importRefresh, docRefresh;
+const softRefresh = () => { clearTimeout(importRefresh); importRefresh = setTimeout(() => { if ($('#sheet').hidden) refresh(); else call('snapshot').then(s => { D = s; }); }, 250); };
 hd.on('import:progress', row => {
   if (!D) return;
   const i = D.imports.findIndex(x => x.id === row.id);
   if (i >= 0) D.imports[i] = row; else D.imports.unshift(row);
   if (S.view === 'importar') { const el = $('#q-' + row.id); if (el) el.outerHTML = queueItem(row); const c = $('#qCount'); if (c) c.textContent = qCount(); }
-  if (row.outcome) { clearTimeout(importRefresh); importRefresh = setTimeout(refresh, 250); }
+  if (row.outcome) softRefresh();
+});
+/* Lectura de texto (también al reprocesar o al reanudar lo pendiente al abrir la app) */
+hd.on('doc:progress', r => {
+  if (!D) return;
+  const d = D.documents.find(x => x.revision_id === r.revisionId);
+  if (d) {
+    Object.assign(d, { process_status: r.status, process_progress: r.progress, process_error: r.error });
+    document.querySelectorAll(`[data-ts="${d.id}"]`).forEach(el => { el.outerHTML = textStatus(d); });
+  }
+  if (r.status !== 'procesando') { clearTimeout(docRefresh); docRefresh = setTimeout(softRefresh, 150); }
 });
 hd.on('import:job', j => toast(j.status === 'terminado' ? 'Importación terminada' : j.status === 'cancelado' ? 'Importación cancelada' : 'Importación terminada con errores', j.status === 'terminado' ? 'ok' : 'warn'));
 hd.on('toast', t => toast(t.text, t.tone));
@@ -721,7 +802,7 @@ VIEWS.configuracion = () => {
   <div class="set-g"><h3>Biblioteca y datos</h3><div class="card">
     ${row('Carpeta de la biblioteca', `<span class="path">${esc(D.paths.libraryPath)}</span>`, '#3B82F6', 'folder', `<div class="chips">${desk ? `<button class="btn sm ghost" data-act="openDir" data-k="library">Abrir</button><button class="btn sm" data-act="chooseLibrary">Cambiar…</button>` : ''}</div>`)}
     ${row('Base de datos', `<span class="path">${esc(D.paths.dbFile)}</span>${fmtSize(D.dbSize)} · esquema v${D.schemaVersion}`, '#6366F1', 'db', `<button class="btn sm" data-act="integrity">Comprobar</button>`)}
-    ${sw('ocr', 'OCR para escaneos', 'Reconocer texto en imágenes y PDF escaneados (se activa en la fase 03)', '#14B8A6', 'doc')}
+    ${sw('ocr', 'OCR para escaneos', 'Reconocer texto en imágenes y PDF escaneados (español + inglés, sin conexión). Si lo desactivas, esas páginas quedan como “sin texto”.', '#14B8A6', 'doc')}
   </div></div>
   <div class="set-g"><h3>Respaldo</h3><div class="card">
     ${sw('backupAuto', 'Respaldo automático diario', 'Al abrir la app, si el último tiene más de 24 h', '#22A06B', 'backup')}
@@ -907,20 +988,58 @@ function classifyForm(id) {
 }
 async function docInfo(id) {
   const d = doc(id);
-  const [revs, hist] = await Promise.all([call('documentRevisions', id), call('documentHistory', id)]);
+  if (!d) return;
+  const [revs, hist, pages, cands] = await Promise.all([call('documentRevisions', id), call('documentHistory', id), call('documentPages', id), call('documentCandidates', id)]);
+  const revRow = r => `<div class="li"><span class="ic ${r.is_current ? 'ok' : ''}">${ic(r.is_current ? 'checkc' : 'history')}</span>
+    <span class="tx"><b>${r.revision_label ? 'Rev. ' + esc(r.revision_label) : 'Revisión sin número'}${r.is_current ? ' · vigente' : ''}</b>
+    <small class="mono">${esc(r.original_name)} · ${fmtSize(r.size_bytes)} · ${fmtWhen(r.imported_at)}</small></span>${r.is_current ? '<span class="tag ok">Vigente</span>' : '<span class="tag">Historial</span>'}</div>`;
+  const CST = { pendiente: ['warn', 'Por confirmar'], aceptado: ['info', 'Aplicado automáticamente'], rechazado: ['', 'Rechazado'], corregido: ['', 'Corregido por el técnico'] };
+  const candRow = c => `<div class="li"><span class="tx"><b>${FIELD_L[c.field] || c.field}: ${candValue(c)}</b>
+    <small>${strengthTag(c.strength)} <span class="tag ${CST[c.status][0]}">${CST[c.status][1]}</span> · ${METHOD_L[c.method] || c.method}${c.evidence_text && c.method !== 'nombre_archivo' ? ' · ' + quote(c.evidence_page, c.evidence_text, 220) : c.method === 'nombre_archivo' ? ' · ' + esc(c.evidence_text || '') : ''}</small></span></div>`;
+  const pageRow = p => `<button type="button" class="li" data-act="pageText" data-doc="${d.id}" data-rev="${p.revision_id}" data-page="${p.page_index}">
+    <span class="ic ${p.text_source === 'ocr' ? 'info' : p.text_source === 'ninguno' ? 'warn' : ''}">${ic(p.text_source === 'ninguno' ? 'alert' : 'doc')}</span>
+    <span class="tx"><b>Página ${p.page_index}${p.printed_label && p.printed_label !== String(p.page_index) ? ` <span class="faint">(impresa: ${esc(p.printed_label)})</span>` : ''}</b>
+    <small>${SOURCE_L[p.text_source]}${p.ocr_confidence != null ? ` · confianza ${p.ocr_confidence} %` : ''} · ${p.chars} caracteres${p.preview ? ' · ' + esc(p.preview.replace(/\s+/g, ' ').slice(0, 90)) + '…' : ''}</small></span>${ic('chev')}</button>`;
   openSheet(esc(d.title), `
-    <div style="display:flex;gap:14px;align-items:center;margin-bottom:14px">${docIcon(d)}<div class="chips">${tag(d.classification)}${d.models.map(m => `<span class="tag">${modelLabel(m)}</span>`).join('')}</div></div>
+    <div style="display:flex;gap:14px;align-items:center;margin-bottom:14px">${docIcon(d)}<div class="chips">${tag(d.classification)}${modelTags(d)}${textStatus(d)}</div></div>
     <dl class="kvl">
       <dt>Tipo</dt><dd>${esc(d.kind_label)}</dd>
+      ${d.publication_no ? `<dt>Publicación</dt><dd class="mono">${esc(d.publication_no)}</dd>` : ''}
       <dt>Archivo original</dt><dd class="mono" style="font-size:12px">${esc(d.original_name)}</dd>
-      <dt>Tamaño</dt><dd>${fmtSize(d.size_bytes)}${d.page_count ? ` · ${d.page_count} páginas (aprox.)` : ''}</dd>
+      <dt>Tamaño</dt><dd>${fmtSize(d.size_bytes)}${d.page_count ? ` · ${d.page_count} páginas` : ''}</dd>
       <dt>SHA-256</dt><dd class="mono" style="font-size:11.5px">${esc(d.sha256)}</dd>
       <dt>Importado</dt><dd>${fmtWhen(d.imported_at)}</dd>
-      <dt>Revisiones</dt><dd>${revs.length} archivo${revs.length === 1 ? '' : 's'}</dd>
+      ${d.processed_at ? `<dt>Texto leído</dt><dd>${fmtWhen(d.processed_at)}${d.chunk_count ? ` · ${d.chunk_count} fragmentos indexados` : ''}</dd>` : ''}
+      ${d.process_error ? `<dt>Error de lectura</dt><dd>${esc(d.process_error)}</dd>` : ''}
     </dl>
+    ${d.applicability.some(a => a.quote) ? `<div class="lbl-s" style="margin-top:18px">Evidencia de aplicabilidad</div>
+      ${d.applicability.filter(a => a.quote).map(a => `<p class="snip" style="margin:0 0 6px"><b>${modelLabel(a.model_id)}</b> · ${a.status === 'validado' ? 'confirmado' : 'por confirmar'} · ${quote(a.page, a.quote, 300)}</p>`).join('')}` : ''}
+    <div class="lbl-s" style="margin-top:18px">Revisiones (${revs.length})</div>
+    <div class="card list">${revs.slice().reverse().map(revRow).join('')}</div>
+    <div class="lbl-s" style="margin-top:18px">Clasificación automática</div>
+    ${cands.length ? `<div class="card list">${cands.map(candRow).join('')}</div>` : '<p class="faint" style="font-size:12.5px">Sin datos detectados todavía.</p>'}
+    <p class="faint" style="font-size:12px;margin:8px 2px 0">Nada de esto es definitivo hasta que lo confirmes. Las series detectadas nunca se registran solas como rango de serie.</p>
+    <div class="lbl-s" style="margin-top:18px">Texto por página (revisión vigente)</div>
+    ${pages.length ? `<div class="card list pages">${pages.map(pageRow).join('')}</div>` : `<p class="faint" style="font-size:12.5px">${busy(d) ? 'Leyendo el documento…' : 'No hay texto extraído.'}</p>`}
     <div class="lbl-s" style="margin-top:18px">Historial de cambios</div>
     ${hist.length ? hist.map(h => `<p style="margin:0 0 6px;font-size:12.5px"><b>${fmtWhen(h.at)}</b> · ${esc(h.actor)} · ${esc((ACTIVITY[h.action] || [, , () => h.action])[2]({ ...h, after: h.after_json ? JSON.parse(h.after_json) : null }))}</p>`).join('') : '<p class="faint">Sin cambios.</p>'}`,
-    `<button class="btn" data-act="openDoc" data-id="${d.id}">${ic('ext')}Abrir original</button><button class="btn primary" data-act="closeSheet">Listo</button>`);
+    `${busy(d) ? `<button class="btn" data-act="cancelProc" data-id="${d.id}">${ic('x')}Cancelar lectura</button>` : `<button class="btn" data-act="reprocess" data-id="${d.id}">${ic('refresh')}Reprocesar</button>`}
+     <button class="btn" data-act="openDoc" data-id="${d.id}">${ic('ext')}Abrir original</button><button class="btn primary" data-act="closeSheet">Listo</button>`);
+}
+/** Texto extraído de una página, tal cual: sirve para comprobar qué leyó la app (y el OCR) antes de confiar en él. */
+async function pageViewer(docId, revId, page) {
+  const d = doc(docId);
+  let p;
+  try { p = await call('documentPageText', revId, page); } catch (e) { return toast(e.message, 'warn'); }
+  const total = d ? d.page_count || page : page;
+  openSheet(`Página ${p.page_index}${p.printed_label && p.printed_label !== String(p.page_index) ? ` (impresa: ${esc(p.printed_label)})` : ''}`, `
+    <p class="muted" style="margin-top:0;font-size:12.5px">${esc(d ? d.title : '')} · ${SOURCE_L[p.text_source]}${p.ocr_confidence != null ? ` · confianza del OCR ${p.ocr_confidence} %` : ''}</p>
+    ${p.text_source === 'ocr' ? `<div class="noev">${ic('info')}<span>Texto reconocido por OCR: puede tener errores. Compáralo con el original antes de usar un valor.</span></div>` : ''}
+    <pre class="ptext">${p.text ? esc(p.text) : '<span class="faint">Esta página no tiene texto legible.</span>'}</pre>`,
+    `<button class="btn" data-act="docInfo" data-id="${docId}">${ic('chevl')}Volver</button>
+     ${page > 1 ? `<button class="btn" data-act="pageText" data-doc="${docId}" data-rev="${revId}" data-page="${page - 1}">Anterior</button>` : ''}
+     ${page < total ? `<button class="btn" data-act="pageText" data-doc="${docId}" data-rev="${revId}" data-page="${page + 1}">Siguiente</button>` : ''}
+     <button class="btn primary" data-act="closeSheet">Listo</button>`);
 }
 
 /* ═════════════ Acciones ═════════════ */
@@ -971,6 +1090,9 @@ const ACT = {
   classify: b => classifyForm(b.dataset.id),
   docInfo: b => docInfo(b.dataset.id),
   acceptCand: async b => { await run(() => call('acceptCandidate', b.dataset.id), 'Modelo confirmado'); await refresh(); },
+  reprocess: async b => { await run(() => call('reprocessDocument', b.dataset.id), 'Se volverá a leer el documento'); closeSheet(true); await refresh(); },
+  cancelProc: async b => { await run(() => call('cancelProcessing', b.dataset.id), 'Cancelando la lectura…'); },
+  pageText: b => pageViewer(b.dataset.doc, b.dataset.rev, Number(b.dataset.page)),
   pickFiles: async () => { const p = await run(() => hd.pickFiles()); if (p && p.length) startImport(p.map(path => ({ path })), 'archivos'); },
   pickFolder: async () => {
     const p = await run(() => hd.pickFolderFiles());

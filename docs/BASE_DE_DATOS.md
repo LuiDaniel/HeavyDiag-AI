@@ -1,7 +1,7 @@
 # Base de datos — HeavyDiag AI
 
 **Motor:** SQLite 3 (≥ 3.35) con FTS5, un único archivo local (`heavydiag.db`) en la carpeta de datos del usuario.
-**Esquema ejecutable:** [`schema.sql`](schema.sql) (referencia completa) · en la app: [`app/src/core/migrations/`](../app/src/core/migrations/) — `0001_esquema_inicial.sql` y `0002_catalogo_inicial.sql`, en uso con SQLite 3.54 (Electron 45).
+**Esquema ejecutable:** [`schema.sql`](schema.sql) (referencia completa) · en la app: [`app/src/core/migrations/`](../app/src/core/migrations/) — `0001_esquema_inicial.sql`, `0002_catalogo_inicial.sql` y `0003_extraccion.sql`, en uso con SQLite 3.54 (Electron 45).
 
 ## Principios
 
@@ -118,13 +118,23 @@ Implementado en [`app/src/core/backup.js`](../app/src/core/backup.js):
 ## Migraciones
 - Archivos numerados `NNNN_nombre.sql`, aplicados en una transacción y registrados en `schema_migrations`.
 - Nunca se edita una migración publicada; se agrega otra.
-- **Pendiente:** respaldo automático antes de aplicar una migración (se agrega con la primera migración que cambie datos existentes).
+- **Copia previa:** si una base existente tiene migraciones pendientes, antes se guarda `heavydiag.db.antes-de-migrar-v{versión}-{fecha}` con `VACUUM INTO` (D26). La app avisa con un mensaje y lo registra en la auditoría (`base.migrada`).
 - Cambio en `0001` antes de publicarla: los pasos de `import_items.step` son `en_cola, validar, hash, copiar, registrar, extraer, clasificar, indexar, terminado` (D17).
 
 | Versión | Archivo | Contenido |
 |---|---|---|
 | 1 | `0001_esquema_inicial.sql` | Todas las tablas, índices, FTS5 y triggers. |
 | 2 | `0002_catalogo_inicial.sql` | Caterpillar; modelos piloto 320C L y 329E (excavadoras, estado provisional, **sin rangos de serie ni códigos**); sistemas; ajustes por defecto. |
+| 3 | `0003_extraccion.sql` | Estado de lectura por revisión: `process_status` (`pendiente, procesando, listo, error, cancelado`), `process_progress`, `process_error`, `processed_at`, `processor_version`; índices por estado, número de publicación y evidencia por revisión. |
+
+### Qué guarda la fase 03
+- `document_pages`: una fila por página con su texto, `text_source` (`texto`, `ocr`, `ninguno`), `ocr_confidence` y la etiqueta impresa (“Página 23”).
+- `document_chunks` → `chunks_fts` (FTS5, por triggers): fragmentos de ~900 caracteres con su posición en la página, listos para la búsqueda de la fase 04.
+- `classification_candidates`: cada dato detectado con `method`, `strength`, `evidence_page`, `evidence_text` y `status` (`pendiente` = por confirmar; `aceptado` = aplicado automáticamente; `corregido` = el técnico decidió otra cosa).
+- `evidence_refs` + `document_applicability`: modelo asociado con la página y la frase exacta; `provisional` hasta que el técnico confirma (`validado`, con `decided_by`).
+- `equipment_models.created_from = 'importacion'`: modelo creado a partir de un documento, siempre `provisional`.
+- Las series detectadas **no** crean filas en `serial_ranges`.
+- `document_revisions.supersedes_id`: cadena de revisiones de una misma publicación; `documents.current_revision_id` apunta a la vigente.
 
 ## Conexión
 `PRAGMA foreign_keys = ON`, `journal_mode = WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`. Transacciones con `BEGIN IMMEDIATE`; las anidadas usan `SAVEPOINT`. En Windows la ruta se abre con el prefijo `\\?\` para admitir rutas largas (D18).
