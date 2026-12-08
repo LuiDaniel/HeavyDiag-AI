@@ -21,7 +21,7 @@
                  └──────────────┘
 ```
 
-## Tecnología (fase 03, en uso)
+## Tecnología (fase 04, en uso)
 
 | Capa | Elección | Motivo |
 |---|---|---|
@@ -34,6 +34,8 @@
 | OCR | **tesseract.js 7.0.0** (WebAssembly, Apache-2.0) + datos spa/eng `4.0.0_best_int` incluidos | Sin conexión y sin descargas. Ver D23. |
 | Páginas escaneadas a imagen | **@napi-rs/canvas 1.2.1** (MIT, binario precompilado) | Dibuja la página a 300 ppp para el OCR. |
 | Hilo de extracción | `worker_threads` (`src/core/extract/worker.js`) | La ventana no se congela; cancelar termina el hilo. Ver D24. |
+| Búsqueda | FTS5 (`unicode61 remove_diacritics 2`) con consultas saneadas (`src/core/search.js`) | Sin acentos, frases y prefijos; ningún texto rompe la consulta. Ver D29. |
+| Visor en la página | Visor de PDF de Chromium en una ventana aislada (`#page=N`) | Sin dependencias nuevas. Ver D31. |
 | Pruebas | `node --test` | Integrado; los PDF, imágenes y DOCX de prueba se generan sintéticos en la propia prueba. |
 
 Previstas para fases siguientes (por comprobar en el equipo antes de fijarlas, regla del kit):
@@ -52,7 +54,7 @@ app/
   package.json            npm start · npm test · npm run web
   src/core/               núcleo sin Electron (se prueba con node --test)
     db.js                 abrir base, PRAGMAs, migraciones, transacciones anidadas
-    migrations/           0001_esquema_inicial.sql · 0002_catalogo_inicial.sql · 0003_extraccion.sql
+    migrations/           0001_esquema_inicial.sql · 0002 · 0003_extraccion.sql · 0004_busqueda.sql
     system.js             ajustes (rechaza claves secretas) y auditoría
     catalog.js            fabricantes, modelos, variantes, máquinas
     documents.js          biblioteca, clasificación, candidatos
@@ -60,14 +62,17 @@ app/
     classifier.js         reglas puras: tipo, idioma, publicación, revisión, modelos, series (con evidencia)
     extract/index.js      lanza la extracción en un hilo; promesa cancelable
     extract/worker.js     PDF.js · OCR (Tesseract) · DOCX · TXT
+    search.js             búsqueda FTS5, códigos por clave, citas en casos, reconstruir índice
+    codes.js              reconoce códigos DTC escritos en el texto (CID/FMI, SPN/FMI, EID)
     sessions.js           casos, notas, códigos, mediciones con seguridad
     backup.js             respaldo, verificación y restauración
     index.js              createCore(): une todo y expone la API
-  src/main/               proceso principal: ventana, diálogos, IPC, PDF
+  src/main/               proceso principal: ventana, diálogos, IPC, PDF, visor del original en la página
   src/renderer/           interfaz (index.html, app.js, styles.css, app.css, icons.js)
   scripts/web.js          servidor SOLO de desarrollo (127.0.0.1) con la misma API
   test/core.test.js       pruebas del núcleo (fase 02)
   test/fase03.test.js     extracción, OCR, clasificación y revisiones
+  test/fase04.test.js     búsqueda, códigos, citas y funcionamiento sin red
   test/fixtures.js        genera PDF, imágenes y DOCX sintéticos
 ```
 
@@ -79,7 +84,7 @@ app/
 | `library` | Documentos, revisiones, páginas, aplicabilidad, apertura del original en página. |
 | `importer` | Cola: validar → hash → duplicado/revisión → extraer/OCR → candidatos → indexar. Cancelable y reanudable. |
 | `classification` | Reglas que generan candidatos con evidencia y fuerza; correcciones del usuario. |
-| `search` | Consultas FTS5, filtros, búsqueda universal que combina catálogo + texto + códigos + sesiones. |
+| `search` | Consultas FTS5 seguras, filtros por modelo/tipo/revisión, códigos por clave normalizada, citas en casos, reconstrucción del índice. La búsqueda universal (Ctrl K) combina catálogo + texto + códigos + sesiones. |
 | `diagnosis` | Sesiones, hipótesis, pasos, seguridad, mediciones. `DiagnosisEngine` intercambiable (reglas hoy, causal mañana). |
 | `reports` | Vista previa y PDF; separa realizado / sugerido / pendiente. |
 | `ai` | `AiProvider` con modos `none/manual/cloud/local`; `ConsentGate` obligatorio antes de enviar. |
@@ -95,10 +100,20 @@ Archivo ─► Validar (extensión, tamaño, firma %PDF) ─► SHA-256
         ─► Extraer texto por página (o OCR si no hay capa de texto)
         ─► Candidatos: modelo · tipo · serie · idioma · revisión (con evidencia)
         ─► ¿misma publicación, otro hash? ─► Nueva revisión (la anterior se conserva)
-        ─► Indexar (FTS5, transacción) ─► Biblioteca actualizada
+        ─► Indexar (FTS5, transacción) + códigos DTC con su página ─► Biblioteca actualizada
 ```
 
 La importación corre en el proceso principal con E/S asíncrona, archivo por archivo; la extracción de texto y el OCR corren en un **hilo auxiliar** por documento. La ventana recibe el progreso por eventos (`import:progress`, `import:job` y `doc:progress`, este último también al reprocesar o al reanudar lo pendiente al abrir la app). Si la lectura falla, el original ya está guardado y el documento queda con estado “error”, listo para reprocesar.
+
+## Búsqueda y apertura en la página
+```
+Texto del técnico ─► ftsQuery (términos entre comillas, frases, prefijo)
+                 ├─► códigos: codeKeys("168-03") ─► fault_codes.code_key ─► página + línea literal
+                 └─► chunks_fts MATCH ─► fragmento ─► página ─► revisión (vigente salvo que se pida) ─► documento
+Resultado (documento · revisión · página · extracto) ─► "Abrir en pág. N"
+   ─► IPC doc:openPage ─► ventana de solo lectura: archivo original #page=N
+```
+La interfaz llama a `searchContent`, `faultCodes`, `citeInSession`, `uncite` y `rebuildIndex` por `hd.call`, y a `hd.openAtPage(revisión, página, título)` para el visor.
 
 ## IA y privacidad
 1. La IA no accede a archivos: solo recibe fragmentos que el dominio selecciona (máx. 3) y el usuario aprueba.

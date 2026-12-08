@@ -8,8 +8,8 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 |---|---|---|
 | 01 | Interfaz y estructura | ✅ Prototipo visual terminado |
 | 02 | Base de datos persistente | ✅ App de escritorio con SQLite real, respaldo y restauración verificados |
-| **03** | **Importación inteligente de manuales** | ✅ **Texto por página, OCR español + inglés, clasificación con evidencia, multimodelo, nuevas revisiones** (esta entrega) |
-| 04 | Biblioteca y buscador universal | 🟡 Biblioteca real y texto ya indexado en FTS5. Falta: buscar en el contenido con cita de página |
+| 03 | Importación inteligente de manuales | ✅ Texto por página, OCR español + inglés, clasificación con evidencia, multimodelo, nuevas revisiones |
+| **04** | **Biblioteca y buscador universal** | ✅ **Búsqueda en el texto con documento, revisión y página; abrir el original en la página; códigos DTC desde los documentos; citas en los casos** (esta entrega) |
 | 05 | Asistente conectado con IA | 🟡 Modo manual real (copiar/pegar, respuesta “no verificada”). Falta: API en línea con clave segura |
 | 06 | Motor de diagnóstico | ⬜ Pendiente |
 | 07 | Diagramas inteligentes | ⬜ Visor diseñado; trazado automático pendiente |
@@ -48,11 +48,17 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 - Pruebas: T03, T05, T06, T07, T08, T12 + reanudación, DOCX/TXT, OCR desactivado y migración (33 en total).
 - **Entregable:** `HeavyDiag AI.exe` v0.3.0, verificado en Windows 11 con extracción y OCR dentro del programa empaquetado.
 
-### 04 · Biblioteca y buscador universal
-- Índice FTS5 sin acentos; resultados con documento, revisión y página.
-- Abrir el original en la página exacta.
-- Árbol por modelo/tipo/estado; corrección de clasificación y reindexado por documento.
-- Pruebas: T09, T11.
+### 04 · Biblioteca y buscador universal ✅
+- Índice FTS5 sin acentos; consultas siempre seguras (cada término entre comillas, “frases” y prefijo). Ver D29.
+- Resultados con documento, revisión, publicación, página impresa y del PDF, extracto resaltado y origen del texto (OCR con confianza).
+- Abrir el original en la página exacta, en una ventana de solo lectura (D31).
+- Árbol por modelo/tipo/estado que también filtra la búsqueda; revisiones anteriores solo si se piden; reprocesar y **reconstruir el índice**.
+- Códigos DTC reconocidos literalmente en los documentos, con clave normalizada y su página (D30); pantalla Códigos DTC real.
+- En los casos: el código registrado muestra dónde aparece; buscar en los manuales y citar páginas (D32); fuentes citadas en el informe.
+- Búsqueda universal Ctrl K con el texto de los manuales.
+- Pruebas: T09, T11 + filtros, reproceso, citas y consultas seguras (40 en total).
+- Pendiente: filtro por sistema (requiere asignar sistemas a las páginas).
+- **Entregable:** `HeavyDiag AI.exe` v0.4.0, verificado en Windows 11: búsqueda, códigos y visor en la página dentro del programa empaquetado, y migración de una base v0.3.
 
 ### 05 · Asistente con IA
 - Proveedor reemplazable: ninguno, manual (copiar/pegar a ChatGPT), API oficial, local (futuro).
@@ -90,6 +96,8 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 | Función | Por qué | Fase |
 |---|---|---|
 | **Búsqueda universal Ctrl K** (módulos, máquinas, páginas de manuales, códigos, sesiones) | Un técnico debe encontrar todo desde cualquier lugar con el teclado. | 01 / 04 |
+| **Códigos como los escribe el técnico** (`168-03` = `CID 0168 FMI 03`) | En campo se anota el código abreviado; debe encontrarse igual. | 04 |
+| **Citar páginas en el caso** (solo texto literal) | La evidencia del diagnóstico queda trazable hasta la página, también en el informe. | 04 |
 | **Máquina activa** visible siempre | El contexto de máquina se conserva entre módulos (criterio UX del kit). | 01 |
 | **Seguridad antes de medir**: la medición se desbloquea solo tras confirmar | Exigido por el kit; además queda registrado quién confirmó. | 01 / 06 |
 | **“Sin valor esperado”** explícito cuando falta evidencia | Evita que el técnico asuma un valor inventado (T15). | 01 / 06 |
@@ -106,3 +114,5 @@ Se mantienen T01–T17 del kit original ([kit_original/docs/ACEPTACION.md](../ki
 **Fase 02 — ejecutadas en Windows 11 con `npm test` (núcleo de la app real):** T04 duplicado con otro nombre, T07 corrección de clasificación con auditoría, T10 persistencia al reabrir, T12 archivo dañado aislado y reintento, T14 sin claves en la base, T15 sin valores esperados sin evidencia, T17 respaldo y restauración con hashes (y rechazo de un respaldo alterado). T01, T03, T05, T06, T08, T09, T11, T13 y T16 dependen de las fases 03–07.
 
 **Fase 03 — ejecutadas en Windows 11 con `npm test` y repetidas dentro del `.exe` empaquetado:** T03 PDF con texto + página escaneada e imagen (texto, OCR con confianza, original intacto, indexado en FTS5), T05 modelo nuevo creado como provisional solo con fabricante y tipo escritos (y no creado sin ellos), T06 multimodelo en revisión, documento ambiguo “sin clasificar” y serie solo como candidata, T07 corrección y reproceso sin perder la decisión del técnico, T08 nueva revisión con la anterior conservada (y una revisión más antigua importada después no cambia la vigente), T12 PDF ilegible aislado y cancelación durante el OCR con reintento.
+
+**Fase 04 — ejecutadas en Windows 11 con `npm test` y repetidas dentro del `.exe` empaquetado:** T09 buscar texto (sin acentos, frase exacta, página escaneada por OCR) y código (`168-03`, `CID 168 FMI 3`) → resultado con documento, revisión y página, y el visor abre esa página del original de esa revisión; T11 sin red: importar, leer, buscar y consultar códigos con toda conexión bloqueada (cero intentos). Además: filtros por modelo y tipo, revisiones anteriores, reproceso sin perder códigos ni vínculos, citas solo con texto literal.

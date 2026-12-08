@@ -42,6 +42,7 @@ const SHIM = `'use strict';
     runtime: 'web', call,
     pickFiles: () => pick(false), pickFolderFiles: () => pick(true),
     chooseDir: no, openDocument: no, showInFolder: no, openDir: no, exportPdf: no,
+    openAtPage: (rev, page) => { window.open('/api/original?rev=' + encodeURIComponent(rev) + '#page=' + page, '_blank'); return Promise.resolve({ page }); },
     droppedFiles: files => Promise.all([...files].map(upload)),
     setTheme: () => {},
     on: (ch, cb) => (cbs[ch] = cbs[ch] || []).push(cb)
@@ -78,6 +79,12 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
       res.write(': ok\n\n'); clients.add(res); req.on('close', () => clients.delete(res));
       return;
+    }
+    if (url.pathname === '/api/original' && req.method === 'GET') {
+      // Solo desarrollo: sirve el original de una revisión para verlo en el visor del navegador (#page=N).
+      const f = core.api.revisionPath(url.searchParams.get('rev') || '');
+      res.writeHead(200, { 'content-type': f.mime, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; object-src 'self'" });
+      return fs.createReadStream(f.path).pipe(res);
     }
     if (url.pathname === '/hd-web.js') { res.writeHead(200, { 'content-type': TYPES['.js'] }); return res.end(SHIM); }
     const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');

@@ -245,10 +245,10 @@ test('migración: actualizar una base existente guarda antes una copia', () => {
   const dir = tmp(), file = path.join(dir, 'heavydiag.db');
   openDb(file).close();
   const raw = new DatabaseSync(file);
-  raw.exec("DELETE FROM schema_migrations WHERE version = 3; ALTER TABLE document_revisions DROP COLUMN processor_version; ALTER TABLE document_revisions DROP COLUMN processed_at; ALTER TABLE document_revisions DROP COLUMN process_error; ALTER TABLE document_revisions DROP COLUMN process_progress; DROP INDEX ix_revisions_process; ALTER TABLE document_revisions DROP COLUMN process_status; DROP INDEX ix_documents_publication; DROP INDEX ix_evidence_revision;");
+  raw.exec("DELETE FROM schema_migrations WHERE version IN (3, 4); DROP INDEX ix_codes_key; ALTER TABLE fault_codes DROP COLUMN code_key; ALTER TABLE document_revisions DROP COLUMN processor_version; ALTER TABLE document_revisions DROP COLUMN processed_at; ALTER TABLE document_revisions DROP COLUMN process_error; ALTER TABLE document_revisions DROP COLUMN process_progress; DROP INDEX ix_revisions_process; ALTER TABLE document_revisions DROP COLUMN process_status; DROP INDEX ix_documents_publication; DROP INDEX ix_evidence_revision;");
   raw.close();
   const db = openDb(file);
-  assert.deepEqual(db.appliedMigrations, [3]);
+  assert.deepEqual(db.appliedMigrations, [3, 4]);
   assert.ok(db.migrationBackup && fs.existsSync(db.migrationBackup), 'copia previa a migrar');
   db.close();
 });

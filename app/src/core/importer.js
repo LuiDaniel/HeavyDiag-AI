@@ -13,6 +13,7 @@ const { EventEmitter } = require('node:events');
 const { uuid, now, tx } = require('./db');
 const classifier = require('./classifier');
 const extractor = require('./extract');
+const { searchRepo } = require('./search');
 
 const MAX_BYTES = 500 * 1024 * 1024;
 const TYPES = {
@@ -68,6 +69,7 @@ class Importer extends EventEmitter {
   constructor(db, audit, libraryPathFn, opts = {}) {
     super();
     this.db = db; this.audit = audit; this.libraryPath = libraryPathFn;
+    this.search = searchRepo(db);
     this.ocrEnabled = opts.ocrEnabled || (() => true);
     this.langDir = opts.langDir;
     this.cancelled = new Set();
@@ -341,11 +343,14 @@ class Importer extends EventEmitter {
     db.prepare(`UPDATE document_revisions SET page_count = ?, text_layer = ?, process_status = 'listo', process_progress = ?, process_error = NULL,
                 processed_at = ?, processor_version = ? WHERE id = ?`).run(total || pages.length || null, layer, progress, t, PROCESSOR, revId);
 
+    // Códigos de falla escritos en las páginas, con su línea como evidencia. Se indexan aunque la clasificación esté validada.
+    const codeCount = this.search.indexCodes(revId, pages);
+
     // Datos automáticos anteriores de esta revisión (al reprocesar). Las decisiones del técnico no se tocan.
     db.prepare(`DELETE FROM classification_candidates WHERE revision_id = ? AND method NOT IN ('usuario','nombre_archivo')`).run(revId);
     db.prepare(`DELETE FROM document_applicability WHERE revision_id = ? AND status = 'provisional' AND decided_by IS NULL`).run(revId);
 
-    const summary = { pages: pages.length, ocrPages: ocrPages.length, layer, kind: null, models: [], newModels: [], serials: found.serials.length };
+    const summary = { pages: pages.length, ocrPages: ocrPages.length, layer, kind: null, models: [], newModels: [], serials: found.serials.length, codes: codeCount };
     if (userValidated) {
       this.audit.log('documento.procesado', 'documents', docId, null, { ...summary, note: 'Clasificación validada por el técnico: no se cambió.' });
       return { newRevisionOf: null };

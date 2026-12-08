@@ -16,7 +16,8 @@ let D = null;                       // snapshot de la base
 const S = {
   view: 'inicio', detail: null, session: null,
   modelSel: null, modelTab: 'resumen', modelOpenMobile: false, mQuery: '', mMfr: '',
-  libNode: 'todo', libQuery: '', histFilter: 'todos',
+  libNode: 'todo', libQuery: '', libOld: false, histFilter: 'todos',
+  codeQ: '', codeModel: '', evq: '', evAll: false,
   composeKind: 'nota', safetyOk: false,
   report: null, reportDetail: null,
   aiSession: null, aiDraft: '',
@@ -77,6 +78,7 @@ async function loadReport() {
 }
 /** Vuelve a leer la base y redibuja. */
 async function refresh() {
+  for (const c of Object.values(asyncCache)) c.key = null;
   D = await call('snapshot');
   if (S.view === 'diagnostico') await loadDetail();
   if (S.view === 'informes') await loadReport();
@@ -229,6 +231,77 @@ function rerenderKeepFocus(id) {
 
 const VIEWS = {}, AFTER = {};
 
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/* ───────── Búsqueda en el contenido (fase 04) ───────── */
+let hitSeq = 0;
+const HITS = new Map();   // resultados vigentes en pantalla, para los botones (abrir, ver texto, citar)
+const regHit = h => { const k = ++hitSeq; HITS.set(k, h); if (HITS.size > 800) HITS.delete(HITS.keys().next().value); return k; };
+const markSnip = s => esc(s || '').replace(/\u0002/g, '<mark>').replace(/\u0003/g, '</mark>');
+const plainSnip = s => String(s || '').replace(/[\u0002\u0003]/g, '');
+const pageLabel = (page, printed) => printed && printed !== String(page) ? `pág. ${esc(printed)} <span class="faint">(PDF ${page})</span>` : `pág. ${page}`;
+const openSessions = () => D.sessions.filter(s => s.status === 'abierto');
+/** Un resultado: documento, revisión, página y extracto con los términos marcados. */
+function hitRow(h, { cite = null } = {}) {
+  const k = regHit(h);
+  const printed = h.printedLabel && h.printedLabel !== String(h.page);
+  const ocr = h.textSource === 'ocr' ? `<span class="tag info" title="Texto reconocido por OCR: compáralo con el original">OCR${h.ocrConfidence != null ? ' ' + Math.round(h.ocrConfidence) + ' %' : ''}</span>` : '';
+  return `<div class="res hit">
+    <div class="pgb"><small>pág.</small><b>${printed ? esc(h.printedLabel) : h.page}</b>${printed ? `<small>PDF ${h.page}</small>` : ''}</div>
+    <div class="tx"><b>${esc(h.title)}</b>
+      <div class="meta">${h.match === 'codigo' ? `<span class="tag acc">${ic('barcode')}Código</span>` : ''}<span class="faint" style="font-size:12px">${esc(h.kindLabel || '')}${h.revisionLabel ? ' · Rev. ' + esc(h.revisionLabel) : ''}${h.publicationNo ? ' · ' + esc(h.publicationNo) : ''}</span>${h.isCurrent ? '' : '<span class="tag warn">Revisión anterior</span>'}${ocr}${(h.models || []).map(m => `<span class="tag">${modelLabel(m)}</span>`).join('')}</div>
+      <p class="snip">${markSnip(h.snippet)}</p></div>
+    <div class="acts">
+      <button class="btn sm primary" data-act="openPage" data-h="${k}">${ic('ext')}Abrir en pág. ${h.page}</button>
+      <button class="btn sm ghost" data-act="hitText" data-h="${k}">${ic('doc')}Ver texto</button>
+      ${cite ? `<button class="btn sm ghost" data-act="citeHit" data-h="${k}" data-s="${cite}">${ic('plus')}Citar en el caso</button>`
+        : openSessions().length ? `<button class="btn sm ghost" data-act="citeHit" data-h="${k}">${ic('plus')}Citar en un caso</button>` : ''}
+    </div></div>`;
+}
+/** Consultas al núcleo con caché por clave; al llegar el resultado se redibuja la vista. Se invalidan en refresh(). */
+const asyncCache = {};
+function cached(name, key, fetch, onDone) {
+  const c = asyncCache[name] || (asyncCache[name] = {});
+  if (c.key === key) return c;
+  Object.assign(c, { key, value: null, error: null });
+  fetch().then(v => { if (c.key === key) { c.value = v; onDone(); } }).catch(e => { if (c.key === key) { c.error = e.message; onDone(); } });
+  return c;
+}
+async function openHit(h) {
+  if (!h) return;
+  if (!hd.openAtPage) return toast('Abrir en la página funciona en la app de escritorio', 'warn');
+  await run(() => hd.openAtPage(h.revisionId, h.page, h.title));
+}
+/** Hoja para buscar en los manuales desde un caso y citar páginas en él. */
+function evidenceSheet() {
+  const s = S.detail; if (!s) return;
+  // Por defecto, el código del caso que ya aparece en un documento (o el último registrado)
+  const c0 = s.codes.find(c => c.documented_code) || s.codes[s.codes.length - 1];
+  const q0 = S.evq || (c0 ? c0.code_text : '');
+  openSheet('Buscar evidencia en los manuales', `
+    <label class="field" style="height:44px">${ic('search')}<input id="evq" placeholder="Palabras, “frase exacta” o código (168-03)" value="${esc(q0)}"></label>
+    <label class="check" style="margin:10px 2px 12px"><input type="checkbox" id="evModel" ${S.evAll ? '' : 'checked'}> Solo documentos asignados a ${modelLabel(s.model_id)}</label>
+    <div id="evRes"></div>
+    <p class="faint" style="font-size:12px;margin-top:10px">Citar guarda la página y el extracto en el caso y en su informe. Una cita es una fuente para revisar, no una conclusión.</p>`,
+    `<button class="btn primary" data-act="closeSheet">Listo</button>`);
+  let seq = 0;
+  const draw = async () => {
+    const box = $('#evRes'), inp = $('#evq'); if (!box || !inp) return;
+    const v = inp.value.trim(); S.evq = v; const my = ++seq;
+    if (!v) { box.innerHTML = '<p class="faint" style="font-size:13px">Escribe qué buscar.</p>'; return; }
+    box.innerHTML = '<p class="faint" style="font-size:13px">Buscando…</p>';
+    try {
+      const r = await call('searchContent', v, { modelId: $('#evModel').checked ? s.model_id : null, limit: 30 });
+      if (my !== seq || !$('#evRes')) return;
+      box.innerHTML = r.results.length ? `<div class="card">${r.results.map(h => hitRow(h, { cite: s.id })).join('')}</div>`
+        : empty('search', 'Sin coincidencias', $('#evModel').checked ? 'Prueba sin limitar al modelo, o con otras palabras.' : 'Prueba con otras palabras o con una “frase exacta”.');
+    } catch (e) { if (my === seq) box.innerHTML = `<p class="snip warn-t">${esc(e.message)}</p>`; }
+  };
+  let t; $('#evq').addEventListener('input', () => { clearTimeout(t); t = setTimeout(draw, 160); });
+  $('#evModel').addEventListener('change', e => { S.evAll = !e.target.checked; draw(); });
+  draw();
+}
+
 /* ═════════════ Inicio ═════════════ */
 VIEWS.inicio = () => {
   const open = D.sessions.filter(s => s.status === 'abierto');
@@ -260,7 +333,7 @@ VIEWS.inicio = () => {
       <small>${today()}</small>
       <h1>${greet()}${tech ? ', ' + esc(tech.split(' ')[0]) : ''}. ¿Qué máquina revisamos hoy?</h1>
       <p>Busca una máquina, un documento o un caso. Todo se guarda en esta computadora.</p>
-      <button class="bigsearch" data-act="palette">${ic('search')}<span>Buscar máquinas, documentos, casos…</span><kbd>Ctrl K</kbd></button>
+      <button class="bigsearch" data-act="palette">${ic('search')}<span>Buscar máquinas, casos o el texto de tus manuales…</span><kbd>Ctrl K</kbd></button>
       <div class="qa">
         <button class="main-qa" data-act="newDiag"><span class="ic">${ic('pulse')}</span><span><b>Nuevo diagnóstico</b><br><small>Por síntoma, código o ambos</small></span></button>
         <button data-go="importar"><span class="ic">${ic('upload')}</span><span><b>Importar manual</b><br><small>PDF, imágenes o carpetas</small></span></button>
@@ -336,10 +409,12 @@ const ACTIVITY = {
   'ajuste.cambiado': ['gear', '', a => `Ajuste cambiado: ${a.entity_id}`],
   'biblioteca.ruta': ['folder', '', () => 'Carpeta de biblioteca cambiada'],
   'fabricante.creado': ['tag', '', a => `Fabricante agregado: ${a.after?.name || ''}${a.after?.origen ? ' (desde importación)' : ''}`],
-  'documento.procesado': ['doc', 'ok', a => `Texto extraído: ${a.after?.pages ?? 0} pág.${a.after?.ocrPages ? ` (${a.after.ocrPages} con OCR)` : ''}${a.after?.models?.length ? ' · modelo detectado' : ''}`],
+  'documento.procesado': ['doc', 'ok', a => `Texto extraído: ${a.after?.pages ?? 0} pág.${a.after?.ocrPages ? ` (${a.after.ocrPages} con OCR)` : ''}${a.after?.models?.length ? ' · modelo detectado' : ''}${a.after?.codes ? ` · ${a.after.codes} código${a.after.codes > 1 ? 's' : ''}` : ''}`],
   'documento.sin_texto': ['alert', 'warn', a => `No se pudo leer el texto: ${a.after?.error || ''}`],
   'revision.agregada': ['history', 'info', a => `Nueva revisión ${a.after?.revision || ''} de ${a.after?.publicacion || ''}${a.after?.vigente ? ' (vigente)' : ' (anterior, al historial)'}`],
-  'base.migrada': ['db', '', a => `Base de datos actualizada (copia previa guardada)`]
+  'base.migrada': ['db', '', a => `Base de datos actualizada (copia previa guardada)`],
+  'indice.reconstruido': ['search', '', a => `Índice de búsqueda reconstruido (${plural(a.after?.chunks ?? 0, 'fragmento', 'fragmentos')}, ${plural(a.after?.codes ?? 0, 'código', 'códigos')})`],
+  'evidencia.citada': ['library', 'info', a => `Página ${a.after?.page ?? ''} citada en un caso`]
 };
 function activityRow(a) {
   const [i, tone, f] = ACTIVITY[a.action] || ['info', '', () => a.action];
@@ -447,12 +522,25 @@ VIEWS.biblioteca = () => {
   const filt = d => S.libNode === 'todo' ? true : S.libNode.startsWith('m:') ? d.models.includes(S.libNode.slice(2)) : S.libNode.startsWith('k:') ? d.doc_kind === S.libNode.slice(2) : d.classification === S.libNode;
   const q = S.libQuery.trim().toLowerCase();
   const words = q ? q.split(/\s+/) : [];
-  const list = D.documents.filter(filt).filter(d => !words.length || words.every(w => `${d.title} ${d.original_name} ${d.kind_label}`.toLowerCase().includes(w)));
+  const list = D.documents.filter(filt).filter(d => !words.length || words.every(w => `${d.title} ${d.original_name} ${d.kind_label} ${d.publication_no || ''}`.toLowerCase().includes(w)));
   const kinds = [...new Set(D.documents.map(d => d.doc_kind))];
   const nb = (k, t, n, sub) => `<button class="${sub ? 'sub' : ''}" data-act="libNode" data-node="${esc(k)}" aria-pressed="${S.libNode === k}">${t}<span class="n">${n}</span></button>`;
   if (!D.documents.length) return `
     <div class="ph"><div><h1>Biblioteca</h1><p>Manuales y documentos locales. Los originales se conservan intactos y se identifican por SHA-256.</p></div></div>
-    <div class="card">${empty('library', 'Tu biblioteca está vacía', 'Importa manuales de servicio, esquemas o fotos. HeavyDiag guarda una copia exacta del original y detecta duplicados.', `<button class="btn primary" data-go="importar">${ic('upload')}Importar documentos</button>`)}</div>`;
+    <div class="card">${empty('library', 'Tu biblioteca está vacía', 'Importa manuales de servicio, esquemas o fotos. HeavyDiag guarda una copia exacta del original, lee su texto y lo deja listo para buscar.', `<button class="btn primary" data-go="importar">${ic('upload')}Importar documentos</button>`)}</div>`;
+  // Búsqueda en el texto: el filtro del árbol aplica si es de modelo o de tipo
+  const opts = { modelId: S.libNode.startsWith('m:') ? S.libNode.slice(2) : null, kind: S.libNode.startsWith('k:') ? S.libNode.slice(2) : null, includeOld: !!S.libOld, limit: 60 };
+  const sc = q ? cached('lib', JSON.stringify([S.libQuery.trim(), opts]), () => call('searchContent', S.libQuery.trim(), opts), () => S.view === 'biblioteca' && rerenderKeepFocus('lq')) : null;
+  const filterNote = opts.modelId ? ` · solo ${modelLabel(opts.modelId)}` : opts.kind ? ` · solo ${esc(D.kinds[opts.kind] || opts.kind)}` : '';
+  const content = !q ? '' : `
+      <div class="sec-h"><span class="muted" style="font-size:13px"><b>En el texto</b> · ${sc.value ? `${sc.value.total}${sc.value.truncated ? '+' : ''} página${sc.value.total === 1 ? '' : 's'}` : sc.error ? 'error' : 'buscando…'}${filterNote}</span><span class="sp"></span>
+        <label class="check" style="font-size:12.5px"><input type="checkbox" id="libOld" ${S.libOld ? 'checked' : ''}> Incluir revisiones anteriores</label></div>
+      <div class="card">${sc.error ? empty('alert', 'No se pudo buscar', esc(sc.error))
+        : !sc.value ? '<p class="faint" style="padding:16px 18px;margin:0;font-size:13px">Buscando…</p>'
+        : sc.value.results.length ? sc.value.results.map(h => hitRow(h)).join('')
+        : empty('search', 'Sin coincidencias en el texto', 'Prueba con otra palabra o con una “frase exacta”. Los acentos no importan, y los escaneos se buscan por su texto de OCR.')}</div>
+      ${sc.value && sc.value.total > sc.value.results.length ? `<p class="faint" style="font-size:12px;margin:8px 2px 0">Se muestran las ${sc.value.results.length} páginas más relevantes. Agrega palabras para acotar.</p>` : ''}
+      <div class="sec-h" style="margin-top:22px"><span class="muted" style="font-size:13px"><b>Por título o nombre de archivo</b> · ${list.length} documento${list.length === 1 ? '' : 's'}</span></div>`;
   return `
   <div class="ph"><div><h1>Biblioteca</h1><p>Manuales y documentos locales. Los originales se conservan intactos y se identifican por SHA-256.</p></div><span class="sp"></span>
     <div class="acts"><button class="btn primary" data-go="importar">${ic('upload')}Importar</button></div></div>
@@ -467,14 +555,19 @@ VIEWS.biblioteca = () => {
       ${nb('validado', 'Validados', st('validado'), 1)}${nb('provisional', 'Provisionales', st('provisional'), 1)}${nb('revision', 'Revisión pendiente', st('revision'), 1)}${nb('desconocido', 'Sin clasificar', st('desconocido'), 1)}
     </div></aside>
     <section>
-      <label class="field" style="height:44px">${ic('search')}<input id="lq" placeholder="Buscar por título o nombre de archivo" value="${esc(S.libQuery)}"></label>
-      <p class="faint" style="font-size:12px;margin:8px 2px 14px">${ic('info')} El texto de cada página ya se extrae e indexa; la búsqueda dentro del contenido, con cita de página, llega en la fase 04.</p>
-      <div class="sec-h"><span class="muted" style="font-size:13px">${list.length} documento${list.length === 1 ? '' : 's'}</span></div>
-      <div class="card">${list.map(resultRow).join('') || empty('search', 'Sin resultados', 'Ningún documento coincide con este filtro o búsqueda.')}</div>
+      <label class="field" style="height:44px">${ic('search')}<input id="lq" placeholder="Buscar en el texto de los manuales, títulos o códigos" value="${esc(S.libQuery)}"></label>
+      <p class="faint" style="font-size:12px;margin:8px 2px 14px">${ic('info')} Busca palabras en cualquier página (sin importar acentos), una “frase exacta” entre comillas o un código como <span class="mono">168-03</span>. Cada resultado indica documento, revisión y página.</p>
+      ${content}
+      ${q ? '' : `<div class="sec-h"><span class="muted" style="font-size:13px">${list.length} documento${list.length === 1 ? '' : 's'}</span></div>`}
+      ${list.length ? `<div class="card">${list.map(resultRow).join('')}</div>` : q ? '<p class="faint" style="font-size:12.5px;margin:0 2px">Ningún título ni nombre de archivo coincide.</p>' : `<div class="card">${empty('search', 'Sin resultados', 'Ningún documento coincide con este filtro.')}</div>`}
     </section>
   </div>`;
 };
-AFTER.biblioteca = () => { const q = $('#lq'); let t; q && q.addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { S.libQuery = e.target.value; rerenderKeepFocus('lq'); }, 120); }); };
+AFTER.biblioteca = () => {
+  const q = $('#lq'); let t;
+  q && q.addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { S.libQuery = e.target.value; rerenderKeepFocus('lq'); }, 160); });
+  const o = $('#libOld'); o && o.addEventListener('change', e => { S.libOld = e.target.checked; rerenderKeepFocus('lq'); });
+};
 
 /* ═════════════ Importar ═════════════ */
 const STEPS = [['validar', 'Validar'], ['hash', 'SHA-256'], ['copiar', 'Copiar original'], ['registrar', 'Registrar'], ['extraer', 'Extraer texto'], ['clasificar', 'Clasificar'], ['indexar', 'Indexar']];
@@ -626,8 +719,9 @@ VIEWS.diagnostico = () => {
     </section>
     <aside class="dcol r">
       <div class="lbl-s">Evidencia documental</div>
-      ${s.evidence.length ? s.evidence.map(e => `<div class="ev"><div class="h"><b>${esc(e.title)}</b></div>${e.quote ? `<q>${esc(e.quote)}</q>` : ''}<div class="f">pág. ${esc(e.printed_label || e.page_index)}<span class="sp"></span><button class="link" data-act="openDoc" data-id="${e.document_id}">Abrir ${ic('ext')}</button></div></div>`).join('')
-        : `<div class="noev" style="margin:0">${ic('library')}<span>Las citas a manuales (documento, revisión y página) aparecerán cuando la biblioteca tenga el texto indexado — fase 04.</span></div>`}
+      ${s.evidence.length ? s.evidence.map(e => `<div class="ev"><div class="h"><b>${esc(e.title)}</b></div>${e.quote ? `<q>${esc(e.quote)}</q>` : ''}<div class="f">${pageLabel(e.page_index, e.printed_label)}${e.revision_label ? ' · Rev. ' + esc(e.revision_label) : ''}${e.is_current ? '' : ' · <span class="warn-t">rev. anterior</span>'}<span class="sp"></span><button class="link" data-act="openPage" data-rev="${e.revision_id}" data-page="${e.page_index}" data-title="${esc(e.title)}">Abrir ${ic('ext')}</button>${openState ? `<button class="link" data-act="uncite" data-id="${e.id}">Quitar</button>` : ''}</div></div>`).join('')
+        : `<div class="noev" style="margin:0">${ic('library')}<span>Busca en tus manuales y cita la página que respalda cada paso. Las citas quedan en el caso y en el informe.</span></div>`}
+      ${D.documents.length && openState ? `<button class="btn sm" style="width:100%;margin-top:10px" data-act="evidenceSearch">${ic('search')}Buscar en los manuales</button>` : ''}
       <div class="lbl-s">Documentos de este modelo</div>
       ${D.documents.filter(d => d.models.includes(s.model_id)).slice(0, 6).map(d => `<div class="ev"><div class="h">${docIcon(d, 'sm')}<b>${esc(d.title)}</b></div><div class="f">${esc(d.kind_label)}<span class="sp"></span><button class="link" data-act="openDoc" data-id="${d.id}">Abrir ${ic('ext')}</button></div></div>`).join('')
         || '<p class="faint" style="font-size:12.5px;margin:0">Ninguno asignado a este modelo.</p>'}
@@ -646,7 +740,10 @@ function measureHtml(x, step) {
 }
 function codeHtml(c) {
   return `<div class="msg"><span class="av">${ic('barcode')}</span><div class="bubble"><div class="who"><b>Código leído</b> · ${fmtWhen(c.read_at)}</div>
-    <p><span class="code">${esc(c.code_text)}</span> ${c.fault_code_id ? `· ${esc(c.documented_description || '')}` : '<span class="tag warn">Sin evidencia documental</span>'}</p></div></div>`;
+    <p><span class="code">${esc(c.code_text)}</span> ${c.fault_code_id ? '<span class="tag ok">Aparece en un documento</span>' : '<span class="tag warn">Sin evidencia documental</span>'}</p>
+    ${c.fault_code_id ? `<p class="snip" style="margin-top:4px">${c.documented_description ? `«${esc(c.documented_description)}» · ` : ''}<span class="faint">texto de ${esc(c.documented_title)}${c.documented_revision_label ? ' Rev. ' + esc(c.documented_revision_label) : ''}, ${pageLabel(c.documented_page, c.documented_label)}</span>
+      <button class="link" data-act="openPage" data-rev="${c.documented_revision}" data-page="${c.documented_page}" data-title="${esc(c.documented_title)}">Abrir ${ic('ext')}</button></p>
+      ${c.documented_applies ? '' : '<p class="snip warn-t" style="margin-top:2px">Ese documento no está asignado al modelo de esta máquina: compruébalo antes de usarlo.</p>'}` : ''}</div></div>`;
 }
 function measureForm() {
   return `<div class="msg sys"><span class="av">${ic('meter')}</span><div class="bubble"><div class="stepc now"><div class="h">${ic('meter')}<b>Registrar una medición</b></div><div class="b">
@@ -672,10 +769,31 @@ AFTER.diagnostico = () => {
 };
 
 /* ═════════════ Códigos DTC ═════════════ */
-VIEWS.codigos = () => `
-  <div class="ph"><div><h1>Códigos DTC</h1><p>Búsqueda exacta en los códigos que aparezcan en tus manuales indexados. HeavyDiag no incluye catálogos inventados.</p></div></div>
-  <div class="card">${D.faultCodeCount ? '' : empty('barcode', 'Aún no hay códigos indexados', 'Los códigos se extraerán del texto de tus manuales con su página de origen (fase 04). Mientras tanto, registra los códigos leídos dentro de cada caso de diagnóstico.',
-    `<button class="btn" data-go="diagnostico">${ic('pulse')}Ir a Diagnóstico</button>`)}</div>`;
+VIEWS.codigos = () => {
+  const head = `<div class="ph"><div><h1>Códigos DTC</h1><p>Códigos escritos en tus manuales, cada uno con su documento, revisión y página. La descripción es el texto del documento tal cual: HeavyDiag no agrega significados ni catálogos propios.</p></div></div>`;
+  if (!D.faultCodeCount) return head + `<div class="card">${empty('barcode', 'Aún no hay códigos en tus documentos', 'Al leer tus manuales, HeavyDiag reconoce códigos escritos como “CID 0168 FMI 03”, “SPN 110 FMI 0” o “EID 0360” y guarda la página donde aparecen. Importa un manual con su tabla de códigos.',
+    `<button class="btn primary" data-go="importar">${ic('upload')}Importar documentos</button><button class="btn" data-go="diagnostico">${ic('pulse')}Ir a Diagnóstico</button>`)}</div>`;
+  const opts = { q: S.codeQ.trim(), modelId: S.codeModel || null, includeOld: false };
+  const c = cached('codes', JSON.stringify(opts), () => call('faultCodes', opts), () => S.view === 'codigos' && rerenderKeepFocus('cq'));
+  const occ = o => `<div class="li"><span class="tx"><b>${o.description ? '«' + esc(o.description) + '»' : '<span class="faint">Sin texto junto al código</span>'}</b>
+      <small><span class="mono">${esc(o.code)}</span> · ${esc(o.title)}${o.revisionLabel ? ' · Rev. ' + esc(o.revisionLabel) : ''} · ${pageLabel(o.page, o.printedLabel)}${o.textSource === 'ocr' ? ` · <span class="tag info">OCR${o.ocrConfidence != null ? ' ' + Math.round(o.ocrConfidence) + ' %' : ''}</span>` : ''}${o.models.length ? '' : ' · <span class="warn-t">documento sin modelo asignado</span>'}</small></span>
+      <button class="btn sm" data-act="openPage" data-rev="${o.revisionId}" data-page="${o.page}" data-title="${esc(o.title)}">${ic('ext')}Abrir en pág. ${o.page}</button></div>`;
+  const groups = c.value || [];
+  const models = D.models.filter(m => D.documents.some(d => d.models.includes(m.id)));
+  return head + `
+  <label class="field" style="height:44px">${ic('search')}<input id="cq" placeholder="Código como lo leíste (168-03 · CID 168 FMI 3 · E360) o una palabra" value="${esc(S.codeQ)}"></label>
+  <div class="chips" style="margin:10px 0 14px">
+    <button class="fchip" data-act="codeModel" data-k="" aria-pressed="${!S.codeModel}">Todos los documentos</button>
+    ${models.map(m => `<button class="fchip" data-act="codeModel" data-k="${m.id}" aria-pressed="${S.codeModel === m.id}">${modelLabel(m.id)}</button>`).join('')}
+  </div>
+  <div class="sec-h"><span class="muted" style="font-size:13px">${c.error ? 'Error' : !c.value ? 'Buscando…' : `${groups.length} código${groups.length === 1 ? '' : 's'}${opts.q ? ' coinciden' : ' en tus documentos'}`}</span></div>
+  ${c.error ? `<div class="card">${empty('alert', 'No se pudo buscar', esc(c.error))}</div>`
+    : groups.length ? groups.map(g => `<div class="card codeg"><div class="card-h"><span class="code">${esc(g.codes.join(' · '))}</span><span class="tag">${esc(g.protocol || '')}</span><span class="sp"></span><span class="faint" style="font-size:12px">${g.occurrences.length} aparición${g.occurrences.length === 1 ? '' : 'es'}</span></div>
+        <div class="list">${g.occurrences.map(occ).join('')}</div></div>`).join('')
+    : c.value ? `<div class="card">${empty('search', 'Ningún documento menciona ese código', 'Si lo leíste en la máquina, regístralo en el caso: quedará marcado “sin evidencia documental” hasta que importes el manual que lo incluya.')}</div>` : ''}
+  <p class="faint" style="font-size:12px;margin-top:12px">${ic('info')} Solo se muestran revisiones vigentes. Verifica siempre el código y su significado en el original, en la página indicada.</p>`;
+};
+AFTER.codigos = () => { const q = $('#cq'); let t; q && q.addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { S.codeQ = e.target.value; rerenderKeepFocus('cq'); }, 160); }); };
 
 /* ═════════════ Diagramas ═════════════ */
 VIEWS.diagramas = () => {
@@ -758,7 +876,9 @@ function reportHtml(s, standalone) {
     <h4>Observaciones</h4>
     ${s.notes.length ? `<ul style="margin:0;padding-left:18px">${s.notes.map(n => `<li>${n.author === 'externo' ? '<i>[Respuesta externa no verificada]</i> ' : ''}${esc(n.body)}</li>`).join('')}</ul>` : '<p style="margin:0;color:#7a838d">Sin observaciones.</p>'}
     <h4>Códigos leídos</h4>
-    ${s.codes.length ? `<p style="margin:0">${s.codes.map(c => `${esc(c.code_text)}${c.fault_code_id ? '' : ' (sin evidencia documental)'}`).join(', ')}</p>` : '<p style="margin:0;color:#7a838d">Ninguno.</p>'}
+    ${s.codes.length ? `<ul style="margin:0;padding-left:18px">${s.codes.map(c => `<li>${esc(c.code_text)}${c.fault_code_id ? ` — aparece en ${esc(c.documented_title)}${c.documented_revision_label ? ' Rev. ' + esc(c.documented_revision_label) : ''}, pág. ${esc(c.documented_label || c.documented_page)}${c.documented_description ? `: «${esc(c.documented_description)}»` : ''}` : ' (sin evidencia documental)'}</li>`).join('')}</ul>` : '<p style="margin:0;color:#7a838d">Ninguno.</p>'}
+    <h4>Fuentes citadas</h4>
+    ${s.evidence.length ? `<ul style="margin:0;padding-left:18px">${s.evidence.map(e => `<li>${esc(e.title)}${e.revision_label ? ' Rev. ' + esc(e.revision_label) : ''}, pág. ${esc(e.printed_label || e.page_index)}${e.quote ? ` — «${esc(e.quote)}»` : ''}</li>`).join('')}</ul>` : '<p style="margin:0;color:#7a838d">Ninguna.</p>'}
     <h4>Pruebas y mediciones</h4>
     ${steps ? `<table><thead><tr><th>Prueba</th><th>Resultado</th><th>Estado</th></tr></thead><tbody>${steps}</tbody></table>
       <p style="margin:6px 0 0;color:#7a838d;font-size:11.5px">Ningún valor esperado se muestra porque no hay evidencia documental indexada para esta serie.</p>` : '<p style="margin:0;color:#7a838d">Sin mediciones registradas.</p>'}
@@ -802,6 +922,7 @@ VIEWS.configuracion = () => {
   <div class="set-g"><h3>Biblioteca y datos</h3><div class="card">
     ${row('Carpeta de la biblioteca', `<span class="path">${esc(D.paths.libraryPath)}</span>`, '#3B82F6', 'folder', `<div class="chips">${desk ? `<button class="btn sm ghost" data-act="openDir" data-k="library">Abrir</button><button class="btn sm" data-act="chooseLibrary">Cambiar…</button>` : ''}</div>`)}
     ${row('Base de datos', `<span class="path">${esc(D.paths.dbFile)}</span>${fmtSize(D.dbSize)} · esquema v${D.schemaVersion}`, '#6366F1', 'db', `<button class="btn sm" data-act="integrity">Comprobar</button>`)}
+    ${row('Índice de búsqueda', 'Reconstruye el índice de texto y los códigos a partir del texto ya leído (no vuelve a leer los archivos)', '#0EA5E9', 'search', `<button class="btn sm" data-act="rebuildIndex">Reconstruir</button>`)}
     ${sw('ocr', 'OCR para escaneos', 'Reconocer texto en imágenes y PDF escaneados (español + inglés, sin conexión). Si lo desactivas, esas páginas quedan como “sin texto”.', '#14B8A6', 'doc')}
   </div></div>
   <div class="set-g"><h3>Respaldo</h3><div class="card">
@@ -839,15 +960,27 @@ function paletteItems(q) {
   ALLNAV.filter(([, t]) => m(t)).forEach(([k, t, i]) => out.push({ g: 'Ir a', icon: i, t, s: 'Módulo', run: () => go(k) }));
   D.machines.filter(x => m(`${x.alias} ${x.model_name} ${x.pin || ''} ${x.site || ''}`)).forEach(x => out.push({ g: 'Máquinas', icon: 'excavator', t: x.alias, s: `${modelLabel(x.model_id)}${x.pin ? ' · ' + x.pin : ''}`, run: () => { S.modelSel = x.model_id; S.modelOpenMobile = true; S.modelTab = 'maquinas'; go('maquinaria'); } }));
   D.models.filter(x => q && m(`${x.manufacturer} ${x.name}`)).forEach(x => out.push({ g: 'Modelos', icon: 'excavator', t: modelLabel(x.id), s: x.equipment_type, run: () => { S.modelSel = x.id; S.modelOpenMobile = true; S.modelTab = 'resumen'; go('maquinaria'); } }));
-  D.documents.filter(d => q && m(`${d.title} ${d.original_name} ${d.kind_label}`)).slice(0, 6).forEach(d => out.push({ g: 'Documentos', icon: 'doc', t: d.title, s: `${d.kind_label} · ${d.original_name}`, run: () => { S.libQuery = q; S.libNode = 'todo'; go('biblioteca'); } }));
+  D.documents.filter(d => q && m(`${d.title} ${d.original_name} ${d.kind_label}`)).slice(0, 6).forEach(d => out.push({ g: 'Documentos', icon: 'doc', t: d.title, s: `${d.kind_label} · ${d.original_name}`, run: () => { S.libQuery = d.title; S.libNode = 'todo'; go('biblioteca'); } }));
   D.sessions.filter(s => m(`${s.title} ${s.machine_alias}`)).slice(0, 6).forEach(s => out.push({ g: 'Casos', icon: 'pulse', t: s.title, s: `${s.machine_alias} · ${STATUS[s.status][1]}`, run: () => openSession(s.id) }));
   if (q && !out.length) out.push({ g: 'Sin resultados', icon: 'info', t: `Nada coincide con “${q}”`, s: 'Prueba con una máquina, un documento o un caso', run: () => {} });
   return out;
 }
 const hlp = (t, q) => { const s = esc(t); q = q.trim(); if (!q) return s; const i = String(t).toLowerCase().indexOf(q.toLowerCase()); return i < 0 ? s : esc(t.slice(0, i)) + '<mark>' + esc(t.slice(i, i + q.length)) + '</mark>' + esc(t.slice(i + q.length)); };
+let palExtra = [], palSeq = 0;
+function paletteContent(q) {
+  const my = ++palSeq;
+  call('searchContent', q, { limit: 5 }).then(r => {
+    if (my !== palSeq || $('#palette').hidden || $('#palIn').value.trim() !== q) return;
+    const G = 'En el texto de los manuales';
+    palExtra = r.results.map(h => ({ g: G, icon: h.match === 'codigo' ? 'barcode' : 'doc', t: `${h.title} · pág. ${h.printedLabel || h.page}`, s: plainSnip(h.snippet).slice(0, 140), run: () => openHit(h) }));
+    if (r.total > r.results.length) palExtra.push({ g: G, icon: 'search', t: `Ver las ${r.total}${r.truncated ? '+' : ''} páginas en la Biblioteca`, s: q, run: () => { S.libQuery = q; S.libNode = 'todo'; go('biblioteca'); } });
+    drawPalette();
+  }).catch(() => {});
+}
 function drawPalette() {
   const q = $('#palIn').value;
-  palItems = paletteItems(q); palSel = Math.max(0, Math.min(palSel, palItems.length - 1));
+  palItems = paletteItems(q);
+  if (palExtra.length) palItems = palItems.filter(it => it.g !== 'Sin resultados').concat(palExtra); palSel = Math.max(0, Math.min(palSel, palItems.length - 1));
   let g = '';
   $('#palRes').innerHTML = palItems.map((it, i) => (it.g !== g ? `<div class="pg">${esc(g = it.g)}</div>` : '') +
     `<button class="po" data-i="${i}" aria-selected="${i === palSel}"><span class="ic">${ic(it.icon)}</span><span class="tx"><b>${hlp(it.t, q)}</b><small>${esc(it.s)}</small></span></button>`).join('');
@@ -857,7 +990,7 @@ function openPalette(q = '') {
   closeSheet(true);
   $('#scrim').hidden = false; $('#palette').hidden = false;
   requestAnimationFrame(() => { $('#scrim').classList.add('on'); $('#palette').classList.add('on'); });
-  const inp = $('#palIn'); inp.value = q; palSel = 0; drawPalette(); setTimeout(() => inp.focus(), 30);
+  const inp = $('#palIn'); inp.value = q; palSel = 0; palExtra = []; drawPalette(); if (q.trim().length >= 3) paletteContent(q.trim()); setTimeout(() => inp.focus(), 30);
 }
 function closePalette() {
   const p = $('#palette'); if (p.hidden) return;
@@ -1037,6 +1170,7 @@ async function pageViewer(docId, revId, page) {
     ${p.text_source === 'ocr' ? `<div class="noev">${ic('info')}<span>Texto reconocido por OCR: puede tener errores. Compáralo con el original antes de usar un valor.</span></div>` : ''}
     <pre class="ptext">${p.text ? esc(p.text) : '<span class="faint">Esta página no tiene texto legible.</span>'}</pre>`,
     `<button class="btn" data-act="docInfo" data-id="${docId}">${ic('chevl')}Volver</button>
+     <button class="btn" data-act="openPage" data-rev="${revId}" data-page="${page}" data-title="${esc(d ? d.title : '')}">${ic('ext')}Abrir el original aquí</button>
      ${page > 1 ? `<button class="btn" data-act="pageText" data-doc="${docId}" data-rev="${revId}" data-page="${page - 1}">Anterior</button>` : ''}
      ${page < total ? `<button class="btn" data-act="pageText" data-doc="${docId}" data-rev="${revId}" data-page="${page + 1}">Siguiente</button>` : ''}
      <button class="btn primary" data-act="closeSheet">Listo</button>`);
@@ -1089,6 +1223,17 @@ const ACT = {
   },
   classify: b => classifyForm(b.dataset.id),
   docInfo: b => docInfo(b.dataset.id),
+  openPage: b => openHit(b.dataset.h ? HITS.get(+b.dataset.h) : { revisionId: b.dataset.rev, page: Number(b.dataset.page), title: b.dataset.title }),
+  hitText: b => { const h = HITS.get(+b.dataset.h); if (h) pageViewer(h.documentId, h.revisionId, h.page); },
+  citeHit: async b => {
+    const h = HITS.get(+b.dataset.h); if (!h) return;
+    if (b.dataset.s) { await run(() => call('citeInSession', b.dataset.s, h.revisionId, h.page, plainSnip(h.snippet)), 'Página citada en el caso'); b.disabled = true; b.innerHTML = `${ic('check')}Citada`; D = await call('snapshot'); if (S.view === 'diagnostico' && S.session === b.dataset.s) { await loadDetail(); if ($('#sheet').hidden) render(); } return; }
+    openSheet('Citar en un caso', `<p class="muted" style="margin-top:0">${esc(h.title)} · ${pageLabel(h.page, h.printedLabel)}</p><p class="snip" style="margin:0 0 12px">${markSnip(h.snippet)}</p><div class="card list">${openSessions().map(x => `<button type="button" class="li" data-act="citeHit" data-h="${b.dataset.h}" data-s="${x.id}"><span class="ic">${ic('pulse')}</span><span class="tx"><b>${esc(x.title)}</b><small>${esc(x.machine_alias)} · ${modelLabel(x.model_id)}</small></span>${ic('plus')}</button>`).join('')}</div>`);
+  },
+  uncite: async b => { await run(() => call('uncite', S.session, b.dataset.id), 'Cita quitada'); await refresh(); },
+  evidenceSearch: () => evidenceSheet(),
+  codeModel: b => { S.codeModel = b.dataset.k; render(); },
+  rebuildIndex: async () => { const r = await run(() => call('rebuildIndex')); if (r) toast(`Índice reconstruido: ${plural(r.chunks, 'fragmento', 'fragmentos')} de texto y ${plural(r.codes, 'código', 'códigos')}`); await refresh(); },
   acceptCand: async b => { await run(() => call('acceptCandidate', b.dataset.id), 'Modelo confirmado'); await refresh(); },
   reprocess: async b => { await run(() => call('reprocessDocument', b.dataset.id), 'Se volverá a leer el documento'); closeSheet(true); await refresh(); },
   cancelProc: async b => { await run(() => call('cancelProcessing', b.dataset.id), 'Cancelando la lectura…'); },
@@ -1185,7 +1330,8 @@ document.addEventListener('keydown', e => {
 // Arrastrar archivos sobre cualquier parte de la ventana abre Importar
 document.addEventListener('dragover', e => { if (S.view !== 'importar' && [...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); go('importar'); } });
 document.addEventListener('drop', e => { if (!e.target.closest('#drop')) e.preventDefault(); });
-$('#palIn').addEventListener('input', () => { palSel = 0; drawPalette(); });
+let palTimer;
+$('#palIn').addEventListener('input', () => { palSel = 0; palExtra = []; palSeq++; drawPalette(); clearTimeout(palTimer); const q = $('#palIn').value.trim(); if (q.length >= 3) palTimer = setTimeout(() => paletteContent(q), 140); });
 addEventListener('online', () => D && shell()); addEventListener('offline', () => D && shell());
 addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v && v !== S.view && TITLES[v]) go(v); });
 let lastMobile = null;

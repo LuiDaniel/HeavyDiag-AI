@@ -62,3 +62,15 @@ body{background:var(--bg,#11151A)}
 .tag .spin{width:10px;height:10px;border-width:1.5px}
 .card.pages{max-height:320px;overflow:auto}
 .ptext{white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.6 var(--mono, ui-monospace, monospace);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0 0;max-height:60vh;overflow:auto;user-select:text}
+
+/* ── Fase 04: resultados de búsqueda en el contenido y códigos ── */
+.res.hit{align-items:flex-start}
+.pgb{flex:none;width:58px;min-height:58px;border-radius:12px;background:var(--bg);border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:6px 4px;text-align:center}
+.pgb b{font-size:17px;line-height:1.1;letter-spacing:-.01em;color:var(--ink);overflow-wrap:anywhere}
+.pgb small{font-size:10.5px;color:var(--ink-3);line-height:1.2}
+.snip mark,.po mark{background:var(--accent-soft);color:var(--ink);border-radius:3px;padding:0 2px}
+.codeg{margin-bottom:12px}
+.codeg .card-h{gap:10px;flex-wrap:wrap}
+.codeg .li .btn{flex:none}
+.ev .f .link+.link{margin-left:10px}
+@container frame (max-width: 760px){ .res.hit{flex-wrap:wrap} .res.hit .acts{flex-direction:row;flex-wrap:wrap;align-items:center;width:100%} }

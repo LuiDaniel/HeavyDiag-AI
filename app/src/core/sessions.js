@@ -8,7 +8,7 @@ const MODES = ['sintoma', 'codigo', 'combinado'];
 const STATUSES = ['abierto', 'no_resuelto', 'verificado', 'cerrado'];
 const UNITS = { V: 'tension', 'Ω': 'resistencia', A: 'corriente', bar: 'presion', kPa: 'presion', psi: 'presion', '°C': 'temperatura', rpm: 'velocidad', h: 'tiempo' };
 
-function sessionsRepo(db, audit, technicianFn) {
+function sessionsRepo(db, audit, technicianFn, matchCode = null) {
   const touch = id => db.prepare('UPDATE diagnostic_sessions SET updated_at = ? WHERE id = ?').run(now(), id);
   const exists = id => { if (!db.prepare('SELECT 1 FROM diagnostic_sessions WHERE id = ?').get(id)) throw new Error('Sesión inexistente.'); };
 
@@ -28,10 +28,14 @@ function sessionsRepo(db, audit, technicianFn) {
       s.notes = db.prepare('SELECT * FROM session_notes WHERE session_id = ? ORDER BY created_at, rowid').all(id);
       s.steps = db.prepare('SELECT * FROM session_steps WHERE session_id = ? ORDER BY ordinal').all(id);
       s.measurements = db.prepare('SELECT * FROM measurements WHERE session_id = ? ORDER BY measured_at, rowid').all(id);
-      s.codes = db.prepare(`SELECT c.*, f.description AS documented_description FROM session_fault_codes c
-                            LEFT JOIN fault_codes f ON f.id = c.fault_code_id WHERE c.session_id = ? ORDER BY c.read_at`).all(id);
+      s.codes = db.prepare(`SELECT c.*, f.description AS documented_description, f.code AS documented_code, e.page_index AS documented_page, e.printed_label AS documented_label,
+                                   e.quote AS documented_quote, e.revision_id AS documented_revision, r.revision_label AS documented_revision_label, d.id AS documented_document, d.title AS documented_title,
+                                   EXISTS (SELECT 1 FROM document_applicability a WHERE a.revision_id = d.current_revision_id AND a.model_id = ? AND a.status <> 'rechazado') AS documented_applies
+                            FROM session_fault_codes c LEFT JOIN fault_codes f ON f.id = c.fault_code_id LEFT JOIN evidence_refs e ON e.id = f.source_ref_id
+                            LEFT JOIN document_revisions r ON r.id = e.revision_id LEFT JOIN documents d ON d.id = r.document_id
+                            WHERE c.session_id = ? ORDER BY c.read_at`).all(s.model_id, id);
       s.hypotheses = db.prepare('SELECT * FROM session_hypotheses WHERE session_id = ? ORDER BY weight DESC').all(id);
-      s.evidence = db.prepare(`SELECT e.*, d.title, d.id AS document_id, r.revision_label FROM session_evidence se
+      s.evidence = db.prepare(`SELECT e.*, d.title, d.id AS document_id, r.revision_label, (d.current_revision_id = r.id) AS is_current FROM session_evidence se
                                JOIN evidence_refs e ON e.id = se.evidence_ref_id JOIN document_revisions r ON r.id = e.revision_id
                                JOIN documents d ON d.id = r.document_id WHERE se.session_id = ?`).all(id);
       return s;
@@ -67,7 +71,9 @@ function sessionsRepo(db, audit, technicianFn) {
       exists(sessionId);
       code = clean(code, 40).toUpperCase();
       if (!code) throw new Error('Escribe el código.');
-      const doc = db.prepare('SELECT id FROM fault_codes WHERE code = ? COLLATE NOCASE LIMIT 1').get(code);
+      const model = db.prepare('SELECT x.model_id FROM diagnostic_sessions s JOIN machines x ON x.id = s.machine_id WHERE s.id = ?').get(sessionId).model_id;
+      const foundId = matchCode ? matchCode(code, model) : (db.prepare('SELECT id FROM fault_codes WHERE code = ? COLLATE NOCASE LIMIT 1').get(code) || {}).id;
+      const doc = foundId ? { id: foundId } : null;
       const id = uuid();
       db.prepare('INSERT INTO session_fault_codes(id, session_id, code_text, fault_code_id) VALUES (?,?,?,?)').run(id, sessionId, code, doc ? doc.id : null);
       touch(sessionId);

@@ -65,3 +65,11 @@ Las mismas pantallas leen la base real. Diferencias con el prototipo:
 - **Códigos DTC** y **Diagramas**: estado vacío honesto; los esquemas se abren en el visor de PDF del sistema hasta la fase 07.
 - **Asistente**: modos Desactivado y Manual; En línea (fase 05) e IA local (v0.4) marcados como pendientes.
 - **Configuración**: rutas reales, comprobar integridad, respaldo y restauración.
+
+## En la app v0.4
+- **Biblioteca**: el buscador busca en el texto de todas las páginas ✅ (sin acentos, “frases”, OCR) y después por título ✅; cada resultado muestra documento, revisión, publicación y página impresa/PDF con el extracto resaltado ✅; **Abrir en pág. N** ✅ (ventana de solo lectura), **Ver texto** ✅ y **Citar en un caso** ✅; el árbol filtra también la búsqueda ✅; “Incluir revisiones anteriores” ✅. Filtro por sistema ⏳.
+- **Códigos DTC**: códigos escritos en los manuales ✅, agrupados, con cada aparición, revisión y página; filtro por modelo ✅; estado vacío que no adivina significados ✅.
+- **Diagnóstico**: el código registrado indica si aparece en un documento ✅ (con aviso si el documento no es del modelo); **Buscar en los manuales** y citar ✅; quitar una cita ✅.
+- **Informes**: fuente de cada código y **Fuentes citadas** ✅.
+- **Configuración**: reindexar → **Reconstruir** ✅.
+- **Búsqueda universal (Ctrl K)**: grupo “En el texto de los manuales” ✅.

@@ -10,10 +10,11 @@ const { catalogRepo } = require('./catalog');
 const { documentsRepo, KINDS } = require('./documents');
 const { sessionsRepo, UNITS } = require('./sessions');
 const { Importer } = require('./importer');
+const { searchRepo } = require('./search');
 const backup = require('./backup');
 const { ensureLangDir } = require('./extract');
 
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 
 function defaultDirs() {
   const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
@@ -26,7 +27,7 @@ function createCore(opts = {}) {
   const custom = opts.dataDir || process.env.HEAVYDIAG_DATA_DIR || null; // carpeta propia (pruebas, desarrollo, modo portátil)
   const dataDir = custom || defs.dataDir;
   const dbFile = path.join(dataDir, 'heavydiag.db');
-  let db, settings, audit, catalog, documents, sessions, importer;
+  let db, settings, audit, catalog, documents, sessions, importer, search;
 
   const libraryPath = () => settings.get('libraryPath') || opts.libraryDir || (custom ? path.join(dataDir, 'Biblioteca') : defs.libraryDir);
   const backupPath = () => settings.get('backupDir') || opts.backupDir || (custom ? path.join(dataDir, 'Respaldos') : defs.backupDir);
@@ -38,12 +39,18 @@ function createCore(opts = {}) {
     audit = auditRepo(db, technician);
     catalog = catalogRepo(db, audit);
     documents = documentsRepo(db, audit, libraryPath);
-    sessions = sessionsRepo(db, audit, technician);
+    search = searchRepo(db);
+    sessions = sessionsRepo(db, audit, technician, (code, modelId) => search.matchCode(code, modelId));
     const listeners = importer ? Object.fromEntries(['progress', 'job', 'revision'].map(ev => [ev, importer.rawListeners(ev)])) : {};
     if (importer) importer.close();
     importer = new Importer(db, audit, libraryPath, { ocrEnabled: () => settings.get('ocr', true) !== false, langDir: () => ensureLangDir(dataDir) });
     for (const [ev, ls] of Object.entries(listeners)) ls.forEach(l => importer.on(ev, l));
     if (db.migrationBackup) audit.log('base.migrada', 'schema_migrations', String(schemaVersion(db)), null, { versiones: db.appliedMigrations, copia: db.migrationBackup });
+    // Al llegar a la versión con códigos (0004), se indexan los de los documentos ya leídos, sin volver a leerlos
+    if ((db.appliedMigrations || []).includes(4) && schemaVersion(db) >= 4 && db.prepare("SELECT COUNT(*) AS n FROM document_revisions WHERE process_status = 'listo'").get().n) {
+      const r = search.rebuild();
+      audit.log('indice.reconstruido', 'chunks_fts', 'migracion', null, r);
+    }
     importer.recoverInterrupted();
     fs.mkdirSync(libraryPath(), { recursive: true });
     if (opts.autoProcess !== false) importer.resumePending();
@@ -124,6 +131,7 @@ function createCore(opts = {}) {
     classifyDocument: (id, d) => documents.classify(id, d),
     acceptCandidate: id => documents.acceptCandidate(id),
     documentPath: id => documents.absolutePath(id),
+    revisionPath: revisionId => documents.revisionPath(revisionId),
     documentRevisions: id => documents.revisions(id),
     documentHistory: id => audit.forEntity('documents', id),
     documentPages: id => documents.pages(id),
@@ -131,6 +139,12 @@ function createCore(opts = {}) {
     documentCandidates: id => documents.candidates(id),
     reprocessDocument: id => { importer.reprocess(id); return true; },
     cancelProcessing: id => importer.cancelDocument(id),
+    // Búsqueda (fase 04)
+    searchContent: (q, opts) => search.search(q, opts || {}),
+    faultCodes: opts => search.codes(opts || {}),
+    rebuildIndex() { const r = search.rebuild(); audit.log('indice.reconstruido', 'chunks_fts', 'manual', null, r); return r; },
+    citeInSession(sessionId, revisionId, page, quote) { const id = search.cite(sessionId, revisionId, page, quote); audit.log('evidencia.citada', 'diagnostic_sessions', sessionId, null, { revisionId, page }); return id; },
+    uncite: (sessionId, evidenceRefId) => search.uncite(sessionId, evidenceRefId),
     // Importación
     importFiles: (files, source) => { const r = importer.start(files, source); return { jobId: r.jobId, itemIds: r.itemIds }; },
     cancelImport: jobId => importer.cancel(jobId),
@@ -163,6 +177,7 @@ function createCore(opts = {}) {
       const r = await backup.restoreBackup({ dir, dbFile, libraryPath: libraryPath(), currentSchema: schemaVersion(db),
         closeDb: () => { importer.close(); db.close(); }, openDb: wire });
       audit.log('respaldo.restaurado', 'backups', dir, null, r.counts);
+      r.index = search.rebuild();   // índice y códigos coherentes con la base restaurada
       return r;
     },
     listBackups: () => db.prepare('SELECT * FROM backups ORDER BY created_at DESC').all()

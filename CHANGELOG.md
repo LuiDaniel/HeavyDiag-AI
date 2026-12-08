@@ -1,5 +1,29 @@
 # Cambios
 
+## v0.4.0 — 2026-12-07
+**Fase 04 · Biblioteca y buscador universal** — encontrar cualquier cosa escrita en los manuales y llegar a su página.
+
+### Agregado
+- **Búsqueda en el contenido** (FTS5): palabras sin importar acentos ni mayúsculas, “frases exactas” y prefijos; las páginas escaneadas se buscan por su texto de OCR (marcadas con su confianza).
+- Cada resultado indica **documento, revisión, número de publicación, página impresa y página del PDF**, con el extracto y los términos resaltados. Solo revisiones vigentes, salvo que se marque “Incluir revisiones anteriores”.
+- **Abrir el original en la página exacta**: ventana propia de solo lectura con el visor de PDF del programa (sin acceso a archivos ni a la red); las imágenes se muestran directo y DOCX/TXT se abren con el programa de Windows.
+- **Códigos DTC desde los documentos**: se reconocen literalmente CID/FMI (con o sin MID), SPN/FMI y EID; cada uno guarda la línea del documento como cita (página + texto). Se encuentran como los escribe el técnico: `168-03`, `CID 168 FMI 3` o `cid 0168 fmi 03`.
+- Pantalla **Códigos DTC** real: agrupados por código, con cada aparición, su documento, revisión y página, filtro por modelo y botón “Abrir en pág.”.
+- Diagnóstico: un código registrado muestra si **aparece en un documento** (texto literal, revisión y página) y avisa si ese documento no está asignado al modelo de la máquina; **Buscar en los manuales** desde el caso y **Citar en el caso** (solo se guarda texto que existe en la página); **Quitar** una cita en un caso abierto.
+- El informe incluye la fuente de cada código y la sección **Fuentes citadas**.
+- Búsqueda universal (Ctrl K): grupo “En el texto de los manuales”.
+- Configuración → **Reconstruir índice de búsqueda** (y reconstrucción automática al actualizar la base y al restaurar un respaldo).
+- Migración `0004_busqueda` (clave normalizada de los códigos).
+- 7 pruebas nuevas (40 en total): T09 texto y código, T11 sin red, filtros y revisiones anteriores, reprocesar sin perder códigos ni vínculos con casos, citas literales y consultas seguras.
+
+### Cambiado
+- Al reprocesar un documento, los códigos que siguen en la misma página conservan su identidad (los casos que los usan no pierden el vínculo).
+- Biblioteca: el buscador busca primero en el texto y después por título o nombre de archivo.
+
+### Pendiente (marcado en la app)
+- Filtro por sistema (hidráulico, eléctrico…): las páginas aún no tienen sistema asignado.
+- La barra del visor de PDF muestra el nombre interno del archivo (su SHA-256); el título de la ventana indica el documento y la página.
+
 ## v0.3.0 — 2026-12-07
 **Fase 03 · Importación inteligente** — la app lee el contenido de los documentos.
 

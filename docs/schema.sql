@@ -400,3 +400,10 @@ CREATE INDEX ix_revisions_process   ON document_revisions(process_status);
 CREATE INDEX ix_documents_publication ON documents(publication_no);
 CREATE INDEX ix_evidence_revision   ON evidence_refs(revision_id);
 INSERT INTO schema_migrations(version, name) VALUES (3, 'extraccion');
+
+-- ═══════════════════════════════════════════════════════════════════
+-- Migración 0004 — búsqueda y códigos desde los documentos (fase 04)
+-- ═══════════════════════════════════════════════════════════════════
+ALTER TABLE fault_codes ADD COLUMN code_key TEXT;            -- CID-168-3 · SPN-110-0 · EID-360
+CREATE INDEX ix_codes_key ON fault_codes(code_key);
+INSERT INTO schema_migrations(version, name) VALUES (4, 'busqueda');

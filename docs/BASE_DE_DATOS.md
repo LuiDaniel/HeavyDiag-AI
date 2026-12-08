@@ -1,7 +1,7 @@
 # Base de datos — HeavyDiag AI
 
 **Motor:** SQLite 3 (≥ 3.35) con FTS5, un único archivo local (`heavydiag.db`) en la carpeta de datos del usuario.
-**Esquema ejecutable:** [`schema.sql`](schema.sql) (referencia completa) · en la app: [`app/src/core/migrations/`](../app/src/core/migrations/) — `0001_esquema_inicial.sql`, `0002_catalogo_inicial.sql` y `0003_extraccion.sql`, en uso con SQLite 3.54 (Electron 45).
+**Esquema ejecutable:** [`schema.sql`](schema.sql) (referencia completa) · en la app: [`app/src/core/migrations/`](../app/src/core/migrations/) — `0001_esquema_inicial.sql`, `0002_catalogo_inicial.sql`, `0003_extraccion.sql` y `0004_busqueda.sql`, en uso con SQLite 3.54 (Electron 45).
 
 ## Principios
 
@@ -126,6 +126,7 @@ Implementado en [`app/src/core/backup.js`](../app/src/core/backup.js):
 | 1 | `0001_esquema_inicial.sql` | Todas las tablas, índices, FTS5 y triggers. |
 | 2 | `0002_catalogo_inicial.sql` | Caterpillar; modelos piloto 320C L y 329E (excavadoras, estado provisional, **sin rangos de serie ni códigos**); sistemas; ajustes por defecto. |
 | 3 | `0003_extraccion.sql` | Estado de lectura por revisión: `process_status` (`pendiente, procesando, listo, error, cancelado`), `process_progress`, `process_error`, `processed_at`, `processor_version`; índices por estado, número de publicación y evidencia por revisión. |
+| 4 | `0004_busqueda.sql` | `fault_codes.code_key`: clave normalizada del código (`CID-168-3`, `SPN-110-0`, `EID-360`) con su índice. Al aplicarla se reconstruye el índice de búsqueda y se leen los códigos de los documentos ya importados (D33). |
 
 ### Qué guarda la fase 03
 - `document_pages`: una fila por página con su texto, `text_source` (`texto`, `ocr`, `ninguno`), `ocr_confidence` y la etiqueta impresa (“Página 23”).
@@ -135,6 +136,12 @@ Implementado en [`app/src/core/backup.js`](../app/src/core/backup.js):
 - `equipment_models.created_from = 'importacion'`: modelo creado a partir de un documento, siempre `provisional`.
 - Las series detectadas **no** crean filas en `serial_ranges`.
 - `document_revisions.supersedes_id`: cadena de revisiones de una misma publicación; `documents.current_revision_id` apunta a la vigente.
+
+### Qué guarda la fase 04
+- `fault_codes`: un código por clave y página de cada revisión, con `code` (tal como está escrito), `code_key`, `protocol`, `description` (resto de la línea, literal) y `source_ref_id` → `evidence_refs` (página + línea citada).
+- `session_fault_codes.fault_code_id`: el código del técnico se vincula al documentado (prefiere la revisión vigente y un documento del modelo de la máquina).
+- `session_evidence` → `evidence_refs`: páginas citadas en un caso; la cita se guarda solo si es texto literal de la página.
+- La búsqueda usa `chunks_fts` (ya existente desde la fase 02) y lee documento, revisión y página por `document_chunks → document_pages → document_revisions → documents`.
 
 ## Conexión
 `PRAGMA foreign_keys = ON`, `journal_mode = WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`. Transacciones con `BEGIN IMMEDIATE`; las anidadas usan `SAVEPOINT`. En Windows la ruta se abre con el prefijo `\\?\` para admitir rutas largas (D18).

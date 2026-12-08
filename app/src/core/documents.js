@@ -42,7 +42,7 @@ function documentsRepo(db, audit, libraryPathFn) {
       });
     },
     get(id) { return repo.list().find(d => d.id === id) || null; },
-    /** Búsqueda por título, nombre de archivo y tipo. La búsqueda dentro del contenido (FTS5, ya indexado) llega en la fase 04. */
+    /** Búsqueda por título, nombre de archivo y tipo. La búsqueda dentro del contenido está en search.js. */
     search(q) {
       q = clean(q, 100).toLowerCase();
       if (!q) return repo.list();
@@ -56,6 +56,12 @@ function documentsRepo(db, audit, libraryPathFn) {
       const d = db.prepare(`SELECT r.rel_path FROM documents d JOIN document_revisions r ON r.id = d.current_revision_id WHERE d.id = ?`).get(id);
       if (!d) throw new Error('Documento sin archivo original.');
       return path.join(libraryPathFn(), d.rel_path);
+    },
+    /** Ruta del original de una revisión concreta (vigente o anterior) y su tipo. */
+    revisionPath(revisionId) {
+      const r = db.prepare('SELECT rel_path, mime_type, page_count FROM document_revisions WHERE id = ?').get(revisionId);
+      if (!r) throw new Error('Revisión inexistente.');
+      return { path: path.join(libraryPathFn(), r.rel_path), mime: r.mime_type, pages: r.page_count };
     },
     revisions(id) {
       return db.prepare(`SELECT r.*, (r.id = d.current_revision_id) AS is_current FROM document_revisions r JOIN documents d ON d.id = r.document_id

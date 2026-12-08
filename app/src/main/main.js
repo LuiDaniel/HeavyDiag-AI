@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron')
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const { pathToFileURL } = require('node:url');
 const { createCore } = require('../core');
 const { TYPES } = require('../core/importer');
 
@@ -54,7 +55,19 @@ async function takeScreenshot() {
   const [w, h] = String(flag('size') || '1366x768').split('x').map(Number);
   win.setContentSize(w, h);
   await new Promise(r => setTimeout(r, Number(flag('wait') || 1500)));
-  const img = await win.webContents.capturePage();
+  let target = win;
+  // --abrir-busqueda=texto: abre el primer resultado en su página y captura el visor (verificación de la fase 04)
+  const q = flag('abrir-busqueda');
+  if (q) {
+    const hit = core.api.searchContent(String(q)).results[0];
+    if (!hit) { console.error('sin resultados para', q); app.exit(2); return; }
+    await openAtPage(hit.revisionId, hit.page, hit.title);
+    target = viewers.get(hit.revisionId);
+    target.setContentSize(w, h);
+    await new Promise(r => setTimeout(r, Number(flag('wait') || 1500) + 1500));
+    console.log('visor:', hit.title, 'rev', hit.revisionLabel, 'página', hit.page);
+  }
+  const img = await target.webContents.capturePage();
   const out = typeof SCREENSHOT === 'string' ? SCREENSHOT : path.join(process.cwd(), 'captura.png');
   fs.writeFileSync(out, img.toPNG());
   console.log('captura:', out);
@@ -73,6 +86,37 @@ async function walk(dir, out = [], depth = 0) {
     else if (SUPPORTED.includes(path.extname(ent.name).slice(1).toLowerCase())) out.push(p);
   }
   return out;
+}
+
+/* Visor del original en la página exacta (fase 04): una ventana propia con el visor de PDF de Chromium
+   (sin Node, aislada y sin navegación). PDF → #page=N; imágenes → la imagen; DOCX/TXT → el programa de Windows. */
+const viewers = new Map();
+async function openAtPage(revisionId, page, title) {
+  const f = core.api.revisionPath(revisionId);
+  const n = Math.max(1, Math.min(Number(page) || 1, f.pages || Number(page) || 1));
+  if (!/^(application\/pdf|image\/)/.test(f.mime)) {
+    const err = await shell.openPath(f.path);
+    if (err) throw new Error(err);
+    return { external: true };
+  }
+  const url = pathToFileURL(f.path).href + (f.mime === 'application/pdf' ? `#page=${n}` : '');
+  let v = viewers.get(revisionId);
+  if (!v || v.isDestroyed()) {
+    v = new BrowserWindow({
+      width: 1100, height: 900, minWidth: 380, minHeight: 400, title: 'Original', backgroundColor: '#11151A', autoHideMenuBar: true, show: !SCREENSHOT,
+      webPreferences: { plugins: true, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, spellcheck: false, backgroundThrottling: !SCREENSHOT }
+    });
+    v.setMenu(null);
+    v.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    v.webContents.on('will-navigate', (e, to) => { if (to.split('#')[0] !== url.split('#')[0]) e.preventDefault(); });
+    v.on('page-title-updated', e => e.preventDefault());
+    viewers.set(revisionId, v);
+    v.on('closed', () => viewers.delete(revisionId));
+  }
+  v.setTitle(`${title || 'Original'}${f.mime === 'application/pdf' ? ` · página ${n}` : ''} — HeavyDiag AI (solo lectura)`);
+  await v.loadURL(url);
+  if (!SCREENSHOT) { if (v.isMinimized()) v.restore(); v.focus(); }
+  return { page: n };
 }
 
 function registerIpc() {
@@ -99,7 +143,8 @@ function registerIpc() {
     if (err) throw new Error(err);
     return p;
   }));
-  ipcMain.handle('shell:show', wrap(p => { shell.showItemInFolder(p); return true; }));
+  ipcMain.handle('doc:openPage', wrap(({ revisionId, page, title }) => openAtPage(revisionId, page, title)));
+  ipcMain.handle('shell:show',wrap(p => { shell.showItemInFolder(p); return true; }));
   ipcMain.handle('shell:openDir', wrap(async p => { const err = await shell.openPath(p); if (err) throw new Error(err); return true; }));
   ipcMain.handle('report:pdf', wrap(async ({ html, name, sessionId }) => {
     const r = await dialog.showSaveDialog(win, { title: 'Guardar informe', defaultPath: path.join(app.getPath('documents'), `${name}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] });

@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('hd', {
   pickFolderFiles: () => unwrap(ipcRenderer.invoke('dialog:folderFiles')),
   chooseDir: title => unwrap(ipcRenderer.invoke('dialog:dir', title)),
   openDocument: id => unwrap(ipcRenderer.invoke('doc:open', id)),
+  /** Abre el original de una revisión en la página indicada (visor de solo lectura). */
+  openAtPage: (revisionId, page, title) => unwrap(ipcRenderer.invoke('doc:openPage', { revisionId, page, title })),
   showInFolder: p => unwrap(ipcRenderer.invoke('shell:show', p)),
   openDir: p => unwrap(ipcRenderer.invoke('shell:openDir', p)),
   exportPdf: (html, name, sessionId) => unwrap(ipcRenderer.invoke('report:pdf', { html, name, sessionId })),
