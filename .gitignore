@@ -1,0 +1,26 @@
+# Dependencias y programa generado (se rearman con npm install / npm run empaquetar)
+node_modules/
+app/dist/
+
+# Datos locales de desarrollo y pruebas (bases, originales importados, respaldos)
+app/.dev-data/
+*.db
+*.db-wal
+*.db-shm
+*.antes-de-restaurar-*
+
+# Configuración local de herramientas
+.claude/
+
+# Capturas que muestran rutas y usuario de esta computadora
+capturas/v02-inicio.png
+capturas/v02-exe-inicio.png
+capturas/v02-configuracion.png
+capturas/v02-importar.png
+
+# Secretos y sistema
+.env
+.env.*
+*.log
+Thumbs.db
+desktop.ini

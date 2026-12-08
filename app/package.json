@@ -1,0 +1,22 @@
+{
+  "name": "heavydiag-ai",
+  "productName": "HeavyDiag AI",
+  "version": "0.2.0",
+  "description": "Diagnóstico de maquinaria pesada — aplicación de escritorio offline",
+  "main": "src/main/main.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "web": "node scripts/web.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "screenshot": "electron . --screenshot",
+    "empaquetar": "node scripts/empaquetar.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "devDependencies": {
+    "electron": "45.6.1"
+  }
+}

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'">
+<title>HeavyDiag AI</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="loading" id="loading">Abriendo la base de datos local…</div>
+<div class="frame" id="frame" data-device="desktop">
+  <div class="app" id="app">
+    <header class="titlebar">
+      <span class="brand" id="brand"></span>
+      <span class="crumb" id="crumb"></span>
+      <button class="tsearch" data-act="palette"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>Buscar en todo: máquinas, documentos, casos…</span><kbd>Ctrl K</kbd></button>
+      <span class="tstat">
+        <span class="chip net" id="netChip"></span>
+        <button class="chip" id="aiChip" data-go="asistente"></button>
+        <button class="btn sm icon ghost mob-only" data-act="palette" aria-label="Buscar"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+      </span>
+    </header>
+    <aside class="sidebar" id="sidebar" aria-label="Navegación"></aside>
+    <main class="main" id="main"><div class="view" id="view"></div></main>
+    <footer class="statusbar" id="statusbar"></footer>
+    <nav class="tabbar" id="tabbar" aria-label="Navegación"></nav>
+    <div class="scrim" id="scrim" hidden></div>
+    <div class="palette" id="palette" hidden role="dialog" aria-label="Búsqueda universal">
+      <div class="pin"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="palIn" placeholder="Buscar módulos, máquinas, documentos, sesiones…" autocomplete="off"><kbd>Esc</kbd></div>
+      <div class="pres" id="palRes"></div>
+      <div class="pfoot"><span>↑ ↓ navegar</span><span>Enter abrir</span><span>La búsqueda dentro del texto de los manuales llega en la fase 04</span></div>
+    </div>
+    <div class="sheet" id="sheet" hidden role="dialog"></div>
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+  </div>
+</div>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,181 @@
+'use strict';
+/* Núcleo de HeavyDiag: une base de datos, repositorios, importador y respaldos.
+   No depende de Electron: se usa igual desde la app, el servidor web de desarrollo y las pruebas. */
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { openDb, schemaVersion, uuid } = require('./db');
+const { settingsRepo, auditRepo } = require('./system');
+const { catalogRepo } = require('./catalog');
+const { documentsRepo, KINDS } = require('./documents');
+const { sessionsRepo, UNITS } = require('./sessions');
+const { Importer } = require('./importer');
+const backup = require('./backup');
+
+const APP_VERSION = '0.2.0';
+
+function defaultDirs() {
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const docs = path.join(os.homedir(), 'Documents', 'HeavyDiag AI');
+  return { dataDir: path.join(local, 'HeavyDiag'), libraryDir: path.join(docs, 'Biblioteca'), backupDir: path.join(docs, 'Respaldos') };
+}
+
+function createCore(opts = {}) {
+  const defs = defaultDirs();
+  const custom = opts.dataDir || process.env.HEAVYDIAG_DATA_DIR || null; // carpeta propia (pruebas, desarrollo, modo portátil)
+  const dataDir = custom || defs.dataDir;
+  const dbFile = path.join(dataDir, 'heavydiag.db');
+  let db, settings, audit, catalog, documents, sessions, importer;
+
+  const libraryPath = () => settings.get('libraryPath') || opts.libraryDir || (custom ? path.join(dataDir, 'Biblioteca') : defs.libraryDir);
+  const backupPath = () => settings.get('backupDir') || opts.backupDir || (custom ? path.join(dataDir, 'Respaldos') : defs.backupDir);
+  const technician = () => settings.get('technician', '');
+
+  function wire() {
+    db = openDb(dbFile);
+    settings = settingsRepo(db);
+    audit = auditRepo(db, technician);
+    catalog = catalogRepo(db, audit);
+    documents = documentsRepo(db, audit, libraryPath);
+    sessions = sessionsRepo(db, audit, technician);
+    const listeners = importer ? importer.rawListeners('progress') : [];
+    const jobListeners = importer ? importer.rawListeners('job') : [];
+    importer = new Importer(db, audit, libraryPath);
+    listeners.forEach(l => importer.on('progress', l));
+    jobListeners.forEach(l => importer.on('job', l));
+    importer.recoverInterrupted();
+    fs.mkdirSync(libraryPath(), { recursive: true });
+  }
+  wire();
+
+  const activeMachineId = () => {
+    const id = settings.get('activeMachine');
+    if (id && catalog.machine(id)) return id;
+    const first = catalog.machines()[0];
+    return first ? first.id : null;
+  };
+
+  const api = {
+    /** Todo lo que la interfaz necesita para dibujar, en una sola llamada. */
+    snapshot() {
+      const st = settings.all();
+      const lastBackup = db.prepare('SELECT * FROM backups ORDER BY created_at DESC LIMIT 1').get() || null;
+      const dbSize = ['', '-wal'].reduce((a, e) => a + (fs.existsSync(dbFile + e) ? fs.statSync(dbFile + e).size : 0), 0);
+      return {
+        version: APP_VERSION,
+        schemaVersion: schemaVersion(db),
+        settings: { ...st, libraryPath: libraryPath(), backupDir: backupPath(), activeMachine: activeMachineId() },
+        paths: { dataDir, dbFile, libraryPath: libraryPath(), backupDir: backupPath() },
+        dbSize,
+        lastBackup,
+        manufacturers: catalog.manufacturers(),
+        models: catalog.models(),
+        machines: catalog.machines(),
+        documents: documents.list(),
+        sessions: sessions.list(),
+        faultCodeCount: db.prepare('SELECT COUNT(*) AS n FROM fault_codes').get().n,
+        activity: audit.recent(12),
+        imports: importer.recent(),
+        kinds: KINDS,
+        units: Object.keys(UNITS)
+      };
+    },
+    // Configuración
+    setSetting(key, value) {
+      const allowed = ['theme', 'aiMode', 'consent', 'backupAuto', 'ocr', 'technician', 'activeMachine', 'collapsed', 'device'];
+      if (!allowed.includes(key)) throw new Error('Ajuste no permitido.');
+      if (key === 'aiMode' && !['none', 'manual'].includes(value)) throw new Error('Ese modo de IA llega en la fase 05.');
+      if (key === 'technician') value = String(value || '').trim().slice(0, 60);
+      const before = settings.get(key);
+      settings.set(key, value);
+      if (['aiMode', 'consent', 'backupAuto', 'technician'].includes(key)) audit.log('ajuste.cambiado', 'settings', key, before, value);
+      return value;
+    },
+    setLibraryPath(dir) {
+      if (!dir) throw new Error('Elige una carpeta.');
+      const n = db.prepare('SELECT COUNT(*) AS n FROM document_revisions').get().n;
+      if (n > 0) throw new Error('La biblioteca ya tiene documentos. Mover una biblioteca con archivos llegará en una próxima versión.');
+      fs.mkdirSync(dir, { recursive: true });
+      const before = libraryPath();
+      settings.set('libraryPath', dir);
+      audit.log('biblioteca.ruta', 'settings', 'libraryPath', before, dir);
+      return dir;
+    },
+    setBackupDir(dir) { fs.mkdirSync(dir, { recursive: true }); settings.set('backupDir', dir); return dir; },
+    integrityCheck() {
+      const r = db.prepare('PRAGMA integrity_check').get();
+      const fk = db.prepare('PRAGMA foreign_key_check').all();
+      return { ok: Object.values(r)[0] === 'ok' && fk.length === 0, integrity: Object.values(r)[0], foreignKeyProblems: fk.length };
+    },
+    // Catálogo
+    addModel: d => catalog.addModel(d),
+    addVariant: (modelId, name) => catalog.addVariant(modelId, name),
+    saveMachine(d) {
+      const id = catalog.saveMachine(d);
+      if (!settings.get('activeMachine')) settings.set('activeMachine', id);
+      return id;
+    },
+    // Documentos
+    searchDocuments: q => documents.search(q),
+    classifyDocument: (id, d) => documents.classify(id, d),
+    acceptCandidate: id => documents.acceptCandidate(id),
+    documentPath: id => documents.absolutePath(id),
+    documentRevisions: id => documents.revisions(id),
+    documentHistory: id => audit.forEntity('documents', id),
+    // Importación
+    importFiles: (files, source) => { const r = importer.start(files, source); return { jobId: r.jobId, itemIds: r.itemIds }; },
+    cancelImport: jobId => importer.cancel(jobId),
+    retryImport: itemId => { importer.retry(itemId); return true; },
+    clearImports: () => importer.clearFinished(),
+    // Sesiones
+    getSession: id => sessions.get(id),
+    createSession: d => sessions.create(d),
+    addNote: (id, body) => sessions.addNote(id, body),
+    addCode: (id, code) => sessions.addCode(id, code),
+    addMeasurement: (id, d) => sessions.addMeasurement(id, d),
+    setSessionStatus: (id, status, conclusion) => sessions.setStatus(id, status, conclusion),
+    saveExternalAnswer: (id, payload, response) => sessions.saveExternalAnswer(id, payload, response),
+    recordReport(sessionId, filePath, bytes) {
+      if (!sessionId) return null;
+      const id = uuid();
+      const sha = require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+      db.prepare('INSERT INTO reports(id, session_id, rel_path, sha256) VALUES (?,?,?,?)').run(id, sessionId, filePath, sha);
+      audit.log('informe.exportado', 'diagnostic_sessions', sessionId, null, { file: filePath });
+      return id;
+    },
+    // Respaldo
+    backupNow: async (destRoot) => {
+      const r = await backup.createBackup({ db, libraryPath: libraryPath(), destRoot: destRoot || backupPath(), appVersion: APP_VERSION });
+      audit.log('respaldo.creado', 'backups', r.dir, null, { files: r.files, size: r.size });
+      return r;
+    },
+    verifyBackup: dir => backup.verifyBackup(dir),
+    restoreBackup: async dir => {
+      const r = await backup.restoreBackup({ dir, dbFile, libraryPath: libraryPath(), currentSchema: schemaVersion(db),
+        closeDb: () => db.close(), openDb: wire });
+      audit.log('respaldo.restaurado', 'backups', dir, null, r.counts);
+      return r;
+    },
+    listBackups: () => db.prepare('SELECT * FROM backups ORDER BY created_at DESC').all()
+  };
+
+  /** Respaldo automático diario (si está activado y el último tiene más de 24 h). */
+  async function autoBackupIfDue() {
+    if (!settings.get('backupAuto', true)) return null;
+    const hasData = db.prepare('SELECT (SELECT COUNT(*) FROM machines) + (SELECT COUNT(*) FROM documents) + (SELECT COUNT(*) FROM diagnostic_sessions) AS n').get().n;
+    if (!hasData) return null;
+    const last = db.prepare('SELECT created_at FROM backups ORDER BY created_at DESC LIMIT 1').get();
+    if (last && Date.now() - Date.parse(last.created_at) < 24 * 3600 * 1000) return null;
+    return api.backupNow();
+  }
+
+  return {
+    api,
+    get importer() { return importer; },
+    get db() { return db; },
+    dbFile, dataDir, autoBackupIfDue,
+    close() { try { db.close(); } catch {} }
+  };
+}
+
+module.exports = { createCore, APP_VERSION, defaultDirs };

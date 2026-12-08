@@ -1,0 +1,52 @@
+/* Ajustes de la app real sobre los estilos del prototipo (styles.css). */
+body{background:var(--bg,#11151A)}
+.frame{position:fixed;inset:0;max-width:none;border-radius:0;box-shadow:none}
+.titlebar{-webkit-app-region:drag;padding-right:150px}
+.titlebar button,.titlebar input,.titlebar a,.titlebar .chip{-webkit-app-region:no-drag}
+.app.web .titlebar{padding-right:14px}
+.loading{position:fixed;inset:0;display:grid;place-items:center;color:#717C89;font:14px "Segoe UI",system-ui,sans-serif;background:#11151A}
+
+/* Primeros pasos */
+.welcome{padding:22px;border-radius:var(--r-xl);margin-bottom:14px;border:1px solid rgba(242,189,43,.3);
+  background:radial-gradient(500px 200px at 0% 0%,rgba(242,189,43,.14),transparent 70%),var(--panel)}
+.welcome h2{font-size:18px;letter-spacing:-.02em;margin-bottom:4px}
+.welcome p{margin:0 0 14px;color:var(--ink-2)}
+.todo{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.todo button{display:flex;gap:12px;align-items:flex-start;text-align:left;padding:14px;border-radius:14px;background:var(--panel-2);border:1px solid var(--line);transition:background .15s,transform .1s var(--ease)}
+.todo button:hover{background:var(--panel-3)}
+.todo button:active{transform:scale(.98)}
+.todo .n{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;flex:none;font-weight:700;font-size:12px;background:var(--bg);color:var(--ink-2)}
+.todo .done .n{background:var(--ok);color:#0b2a1b}
+.todo b{display:block;font-size:13.5px}
+.todo small{color:var(--ink-3);font-size:12px}
+.todo .done b{color:var(--ink-2);text-decoration:line-through;text-decoration-color:var(--ink-3)}
+
+/* Formularios */
+.form .row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.form .hint{font-size:12px;color:var(--ink-3);font-weight:400}
+.ferr{display:flex;gap:8px;align-items:flex-start;padding:9px 11px;border-radius:9px;background:var(--err-soft);color:var(--err);font-size:12.5px;font-weight:500}
+.ferr .i{width:15px;height:15px;margin-top:1px}
+.checks{display:flex;flex-direction:column;gap:2px;padding:6px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--line-2)}
+.kvl{display:grid;grid-template-columns:140px minmax(0,1fr);gap:6px 14px;font-size:13px;margin:0}
+.kvl dt{color:var(--ink-3)}
+.kvl dd{margin:0;overflow-wrap:anywhere}
+.path{font-family:var(--mono);font-size:12px;color:var(--ink-2);overflow-wrap:anywhere}
+.set-row .tx .path{display:block;margin-top:1px}
+.inline-input{display:flex;gap:8px;align-items:center}
+.inline-input .inp{width:220px}
+.noteitem{white-space:pre-wrap}
+.timeline .msg.ext .av{background:var(--warn-soft);color:var(--warn)}
+.result-ok{color:var(--ok);font-weight:600}
+@container frame (max-width: 760px){
+  .todo{grid-template-columns:minmax(0,1fr)}
+  .form .row2{grid-template-columns:minmax(0,1fr)}
+  .kvl{grid-template-columns:minmax(0,1fr)}
+  .inline-input{flex-wrap:wrap}.inline-input .inp{width:100%}
+}
+
+/* Cabecera del caso: títulos reales pueden ser largos → el título cede espacio y los botones bajan de línea */
+.dhead{flex-wrap:wrap;row-gap:8px}
+.dhead>div:first-child{flex:1 1 260px;min-width:0}
+.dhead h1{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-wrap:balance}
+.dhead .sp{display:none}
+.dhead>.tag,.dhead>.btn{flex:none;white-space:nowrap}

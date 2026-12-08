@@ -1,0 +1,103 @@
+# Plan del proyecto — HeavyDiag AI
+
+Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnicos a diagnosticar maquinaria pesada, empezando por excavadoras Caterpillar 320C L y 329E. Funciona sin internet; la IA es opcional.
+
+## Dónde estamos
+
+| | Fase | Estado |
+|---|---|---|
+| 01 | Interfaz y estructura | ✅ Prototipo visual terminado |
+| **02** | **Base de datos persistente** | ✅ **App de escritorio con SQLite real, respaldo y restauración verificados** (esta entrega) |
+| 03 | Importación inteligente de manuales | 🟡 Real: validar, SHA-256, duplicados, copia verificada, candidatos por nombre. Falta: extraer texto, OCR, revisiones |
+| 04 | Biblioteca y buscador universal | 🟡 Biblioteca real (filtros, clasificación auditada, abrir original). Falta: índice FTS5 del contenido |
+| 05 | Asistente conectado con IA | 🟡 Modo manual real (copiar/pegar, respuesta “no verificada”). Falta: API en línea con clave segura |
+| 06 | Motor de diagnóstico | ⬜ Pendiente |
+| 07 | Diagramas inteligentes | ⬜ Visor diseñado; trazado automático pendiente |
+| 08 | IA local | ⬜ Pendiente |
+| 09 | Validación en campo | ⬜ Pendiente |
+| 10 | Versión profesional Windows | ⬜ Pendiente |
+| 11 | **Nueva:** App Android | ⬜ Pendiente (la interfaz ya está pensada para celular) |
+
+## Fases en detalle
+
+### 01 · Interfaz y estructura ✅
+- 11 pantallas: Inicio, Maquinaria, Diagnóstico, Biblioteca, Códigos DTC, Diagramas, Importar, Asistente IA, Historial, Informes, Configuración.
+- Búsqueda universal (Ctrl K) desde cualquier pantalla.
+- Diseño adaptable: ventana Windows (1366×768 y mayores), ventana mediana y celular con barra de pestañas.
+- Sistema de diseño documentado ([DISENO.md](DISENO.md)).
+- **Entregable:** `prototipo/index.html`.
+
+### 02 · Base de datos persistente ✅
+- Esquema aplicado con **migraciones numeradas** (`app/src/core/migrations/0001…`, `0002…`), en transacción y registradas en `schema_migrations`.
+- Repositorios: catálogo, documentos, sesiones, ajustes y auditoría; importador con cola cancelable y reintento.
+- Almacenamiento configurable: carpeta de biblioteca y de respaldos elegibles en Configuración.
+- Catálogo persistente: Caterpillar 320C L y 329E (piloto, sin rangos de serie hasta tener fuente), alta de modelos, variantes y máquinas por PIN único.
+- Respaldo verificado (`VACUUM INTO` + originales con SHA-256 + `manifiesto.json`), automático cada 24 h, y restauración que guarda antes una copia de la base actual.
+- La interfaz de la fase 01 conectada a datos reales en la app de escritorio.
+- Pruebas automáticas: 19 (incluye T04, T07, T10, T12, T14, T15 y T17) — `npm test`.
+- **Entregable:** el programa `app/dist/HeavyDiag AI-win32-x64/HeavyDiag AI.exe` (doble clic) y su código en `app/`.
+
+### 03 · Importación inteligente
+- Cola no bloqueante, cancelable y reanudable; arrastrar y soltar, archivos y carpetas.
+- SHA-256, duplicados exactos vs. nuevas revisiones.
+- Extracción de texto por página (PDFium) y OCR para escaneos (Tesseract, español + inglés).
+- Candidatos de modelo/tipo/serie/idioma con evidencia y fuerza (débil/media/fuerte).
+- Alta automática de modelos solo con evidencia explícita.
+- Pruebas: T03–T08, T12.
+
+### 04 · Biblioteca y buscador universal
+- Índice FTS5 sin acentos; resultados con documento, revisión y página.
+- Abrir el original en la página exacta.
+- Árbol por modelo/tipo/estado; corrección de clasificación y reindexado por documento.
+- Pruebas: T09, T11.
+
+### 05 · Asistente con IA
+- Proveedor reemplazable: ninguno, manual (copiar/pegar a ChatGPT), API oficial, local (futuro).
+- Vista previa obligatoria de lo que se envía; claves en el Administrador de credenciales de Windows.
+- Recuperación limitada de fragmentos (máx. 3) con citas.
+- Pruebas: T13, T14, T15.
+
+### 06 · Motor de diagnóstico (v0.2)
+- Sesiones por síntoma, código o combinado; pasos ordenados de menor a mayor esfuerzo.
+- Reglas versionadas + ponderación de hipótesis; registro de mediciones y resultados.
+- Confirmación de seguridad antes de procedimientos de campo.
+- Informe PDF que separa realizado / sugerido / pendiente.
+- Pruebas: T16.
+
+### 07 · Diagramas inteligentes (v0.3)
+- Visor con zoom, rotación, búsqueda de componentes.
+- Circuitos eléctricos e hidráulicos como grafos: “trazar circuito” desde un componente.
+
+### 08 · IA local (v0.4)
+- Modelo GGUF en la computadora; paquetes offline de conocimiento.
+
+### 09 · Validación en campo (v0.5)
+- Casos reales verificados por técnicos; métricas de precisión por síntoma.
+
+### 10 · Versión profesional Windows (v1.0)
+- Instalador firmado, actualizaciones, rendimiento con bibliotecas grandes, accesibilidad completa.
+
+### 11 · Android y expansión (v2.0)
+- Misma base de código (Flutter), sincronización opcional entre PC y celular.
+- Fotos desde la cámara adjuntas a la sesión; lectura de placas de PIN.
+- Otras marcas y conexión con escáneres/VCI.
+
+## Funciones nuevas que agregué al plan
+
+| Función | Por qué | Fase |
+|---|---|---|
+| **Búsqueda universal Ctrl K** (módulos, máquinas, páginas de manuales, códigos, sesiones) | Un técnico debe encontrar todo desde cualquier lugar con el teclado. | 01 / 04 |
+| **Máquina activa** visible siempre | El contexto de máquina se conserva entre módulos (criterio UX del kit). | 01 |
+| **Seguridad antes de medir**: la medición se desbloquea solo tras confirmar | Exigido por el kit; además queda registrado quién confirmó. | 01 / 06 |
+| **“Sin valor esperado”** explícito cuando falta evidencia | Evita que el técnico asuma un valor inventado (T15). | 01 / 06 |
+| **Pestaña “Requiere tu atención”** en Inicio | Documentos sin clasificar o con aplicabilidad dudosa no se olvidan. | 01 |
+| **Modo manual con ChatGPT** (copiar consulta → pegar respuesta) | Usa ChatGPT sin API ni automatizar la web; la respuesta queda marcada “no verificada”. | 05 |
+| **Archivos de ejemplo** en Importar | Permite probar la cola sin manuales reales. | 01 |
+| **Tema claro** opcional | Mejor lectura bajo sol directo en obra. | 01 |
+| **Fotos adjuntas a la sesión** | Evidencia visual del técnico (conectores, placas). | 06 / 11 |
+| **Hojas deslizables** en celular con física de resorte | Sensación nativa al pasar a Android. | 01 / 11 |
+
+## Criterios de aceptación
+Se mantienen T01–T17 del kit original ([kit_original/docs/ACEPTACION.md](../kit_original/docs/ACEPTACION.md)). El prototipo cubre visualmente T02, T04, T12, T13, T14, T15 y T16.
+
+**Fase 02 — ejecutadas en Windows 11 con `npm test` (núcleo de la app real):** T04 duplicado con otro nombre, T07 corrección de clasificación con auditoría, T10 persistencia al reabrir, T12 archivo dañado aislado y reintento, T14 sin claves en la base, T15 sin valores esperados sin evidencia, T17 respaldo y restauración con hashes (y rechazo de un respaldo alterado). T01, T03, T05, T06, T08, T09, T11, T13 y T16 dependen de las fases 03–07.

@@ -1,0 +1,1084 @@
+/* HeavyDiag AI v0.2 — interfaz conectada a la base SQLite local.
+   Todo dato viene de window.hd (puente seguro). Nada es de demostración.
+   Vistas = funciones que devuelven HTML; eventos por delegación (data-go / data-act). */
+{
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hd = window.hd;
+const call = (m, ...a) => hd.call(m, ...a);
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const local = { get(k, d) { try { const v = localStorage.getItem('hd.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('hd.' + k, JSON.stringify(v)); } catch {} } };
+
+/* ───────── Estado ───────── */
+let D = null;                       // snapshot de la base
+const S = {
+  view: 'inicio', detail: null, session: null,
+  modelSel: null, modelTab: 'resumen', modelOpenMobile: false, mQuery: '', mMfr: '',
+  libNode: 'todo', libQuery: '', histFilter: 'todos',
+  composeKind: 'nota', safetyOk: false,
+  report: null, reportDetail: null,
+  aiSession: null, aiDraft: '',
+  collapsed: local.get('collapsed', false)
+};
+const model = id => D.models.find(m => m.id === id);
+const machine = id => D.machines.find(m => m.id === id);
+const doc = id => D.documents.find(d => d.id === id);
+const active = () => machine(D.settings.activeMachine);
+const online = () => navigator.onLine;
+
+/* ───────── Formatos ───────── */
+const fmtSize = b => b == null ? '—' : b >= 1073741824 ? (b / 1073741824).toFixed(1).replace('.', ',') + ' GB' : b >= 1048576 ? (b / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+const fmtNum = n => n == null ? '—' : Number(n).toLocaleString('es', { maximumFractionDigits: 1 });
+function fmtWhen(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso), t = new Date();
+  const hm = d.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = (day(t) - day(d)) / 86400000;
+  if (diff === 0) return 'Hoy, ' + hm;
+  if (diff === 1) return 'Ayer, ' + hm;
+  return d.toLocaleDateString('es', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches'; };
+const today = () => new Date().toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
+const modelLabel = id => { const m = model(id); return m ? `${m.manufacturer === 'Caterpillar' ? 'CAT' : esc(m.manufacturer)} ${m.name}` : 'Modelo'; };
+const MODE_L = { sintoma: 'Síntoma', codigo: 'Código', combinado: 'Combinado' };
+
+/* ───────── Navegación ───────── */
+const NAV = [
+  { g: null, items: [['inicio', 'Inicio', 'home'], ['maquinaria', 'Maquinaria', 'excavator'], ['diagnostico', 'Diagnóstico', 'pulse', () => D.sessions.filter(s => s.status === 'abierto').length]] },
+  { g: 'Conocimiento', items: [['biblioteca', 'Biblioteca', 'library', () => D.documents.filter(d => d.classification === 'revision' || d.classification === 'desconocido').length], ['codigos', 'Códigos DTC', 'barcode'], ['diagramas', 'Diagramas', 'schematic'], ['importar', 'Importar', 'upload', () => D.imports.filter(i => !i.outcome).length]] },
+  { g: 'Asistencia', items: [['asistente', 'Asistente IA', 'sparkle']] },
+  { g: 'Registro', items: [['historial', 'Historial', 'history'], ['informes', 'Informes', 'report']] }
+];
+const ALLNAV = [...NAV.flatMap(g => g.items), ['configuracion', 'Configuración', 'gear']];
+const TITLES = Object.fromEntries(ALLNAV.map(([k, t]) => [k, t]));
+const TABS = [['inicio', 'Inicio', 'home'], ['maquinaria', 'Máquinas', 'excavator'], ['diagnostico', 'Diagnóstico', 'pulse'], ['biblioteca', 'Biblioteca', 'library'], ['mas', 'Más', 'grid']];
+
+async function go(view, opts = {}) {
+  if (!TITLES[view]) view = 'inicio';
+  Object.assign(S, opts);
+  S.view = view;
+  if (location.hash.slice(1) !== view) { try { history.replaceState(null, '', '#' + view); } catch {} }
+  if (view === 'diagnostico') await loadDetail();
+  if (view === 'informes') await loadReport();
+  render();
+  $('#main').scrollTop = 0;
+}
+async function loadDetail() {
+  if (!S.session || !D.sessions.some(s => s.id === S.session)) S.session = (D.sessions.find(s => s.status === 'abierto') || D.sessions[0] || {}).id || null;
+  S.detail = S.session ? await call('getSession', S.session) : null;
+}
+async function loadReport() {
+  if (!S.report || !D.sessions.some(s => s.id === S.report)) S.report = (D.sessions[0] || {}).id || null;
+  S.reportDetail = S.report ? await call('getSession', S.report) : null;
+}
+/** Vuelve a leer la base y redibuja. */
+async function refresh() {
+  D = await call('snapshot');
+  if (S.view === 'diagnostico') await loadDetail();
+  if (S.view === 'informes') await loadReport();
+  render();
+}
+/** Ejecuta una operación con manejo de error visible. */
+async function run(fn, okText) {
+  try { const r = await fn(); if (okText) toast(okText); return r; }
+  catch (e) { toast(e.message, 'warn'); throw e; }
+}
+
+/* ───────── Piezas de interfaz ───────── */
+const STATUS = {
+  validado: ['ok', 'Validado', 'checkc'], provisional: ['warn', 'Provisional', 'info'], revision: ['info', 'Revisión pendiente', 'alert'],
+  desconocido: ['', 'Sin clasificar', 'tag'], abierto: ['acc', 'Abierto', 'pulse'], no_resuelto: ['warn', 'No resuelto', 'alert'],
+  verificado: ['ok', 'Verificado', 'checkc'], cerrado: ['', 'Cerrado', 'check']
+};
+const tag = st => { const [c, l, i] = STATUS[st] || ['', st, 'info']; return `<span class="tag ${c}">${ic(i)}${l}</span>`; };
+const pend = t => `<span class="pend">${ic('info')}${t}</span>`;
+const docIcon = (d, x = '') => { const e = (d.original_name || '').split('.').pop().toUpperCase().slice(0, 4) || 'DOC'; return `<div class="doc-ic ${e === 'PDF' ? '' : 'img'} ${x}">${esc(e)}</div>`; };
+const empty = (icon, title, text, action = '') => `<div class="empty"><div class="ic">${ic(icon)}</div><b>${title}</b><p>${text}</p>${action}</div>`;
+const isMobile = () => $('#app').clientWidth <= 760;
+const art = m => excavator('#F2BD2B', '#C9951A');
+
+function toast(text, tone = 'ok') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + tone;
+  t.innerHTML = ic(tone === 'ok' ? 'checkc' : 'info') + `<span>${esc(text)}</span>`;
+  $('#toasts').append(t);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 260); }, tone === 'ok' ? 2600 : 4200);
+}
+
+/* Muelle críticamente amortiguado (damping 1.0, response ~0.35 s) */
+function spring(from, to, v0, onUpdate, onDone, { response = .35, damping = 1 } = {}) {
+  const k = (2 * Math.PI / response) ** 2, c = 4 * Math.PI * damping / response;
+  let x = from - to, v = v0, last = performance.now(), raf;
+  const step = t => {
+    const dt = Math.min(.032, (t - last) / 1000); last = t;
+    for (let i = 0; i < 4; i++) { const h = dt / 4; v += (-k * x - c * v) * h; x += v * h; }
+    onUpdate(to + x);
+    if (Math.abs(x) < .4 && Math.abs(v) < 4) { onUpdate(to); onDone && onDone(); return; }
+    raf = requestAnimationFrame(step);
+  };
+  raf = requestAnimationFrame(step);
+  return () => cancelAnimationFrame(raf);
+}
+const project = (v, d = .998) => (v / 1000) * d / (1 - d);
+
+/* ───────── Armazón ───────── */
+function shell() {
+  const app = $('#app');
+  app.dataset.appTheme = D.settings.theme || 'dark';
+  app.classList.toggle('collapsed', !!S.collapsed);
+  app.classList.toggle('web', hd.runtime !== 'escritorio');
+  const am = active();
+  $('#sidebar').innerHTML = NAV.map(g => `
+    <div class="nav-g">${g.g ? `<div class="nav-h">${g.g}</div>` : ''}
+      <nav class="nav">${g.items.map(([k, t, i, b]) => { const n = b ? b() : 0;
+        return `<a href="#${k}" data-go="${k}" ${S.view === k ? 'aria-current="page"' : ''} title="${t}">${ic(i)}<span class="lbl">${t}</span>${n ? `<span class="badge">${n}</span>` : ''}</a>`; }).join('')}</nav></div>`).join('') + `
+    <div class="side-foot">
+      ${am ? `<button class="ctx" data-act="pickMachine" title="Máquina activa"><span class="thumb">${art()}</span>
+        <div><small>Máquina activa</small><b>${esc(am.alias)}</b><small>${modelLabel(am.model_id)}${am.pin ? ' · ' + esc(am.pin) : ''}</small></div></button>`
+        : `<button class="ctx" data-act="machineForm"><span class="thumb">${ic('plus')}</span><div><small>Sin máquinas</small><b>Agregar máquina</b></div></button>`}
+      <nav class="nav"><a href="#configuracion" data-go="configuracion" ${S.view === 'configuracion' ? 'aria-current="page"' : ''} title="Configuración">${ic('gear')}<span class="lbl">Configuración</span></a></nav>
+      <button class="collapse-btn" data-act="collapse" title="Contraer barra lateral">${ic('chevl')}<span class="lbl">Contraer</span></button>
+    </div>`;
+  $('#crumb').innerHTML = `${ic('chev')}<b>${TITLES[S.view]}</b>`;
+  const net = online();
+  $('#netChip').className = 'chip net ' + (net ? 'ok' : 'warn');
+  $('#netChip').innerHTML = `<span class="d"></span>${net ? 'Con red' : 'Sin red'}`;
+  const ai = D.settings.aiMode === 'manual' ? ['info', 'IA: modo manual'] : ['', 'IA: no configurada'];
+  $('#aiChip').className = 'chip ' + ai[0];
+  $('#aiChip').innerHTML = `<span class="d"></span>${ai[1]}`;
+  $('#statusbar').innerHTML = `
+    <span class="s"><span class="d"></span>Base local · esquema v${D.schemaVersion}</span>
+    <span class="s">${ic('db')}${D.documents.length} documentos · ${D.machines.length} máquinas · ${D.sessions.length} casos</span>
+    <span class="s">${ic(net ? 'wifi' : 'wifioff')}${net ? 'Red disponible — la app no la necesita' : 'Trabajando sin red'}</span>
+    <span class="sp"></span>
+    <span class="s">${D.lastBackup ? 'Último respaldo: ' + fmtWhen(D.lastBackup.created_at) : 'Sin respaldos todavía'}</span>
+    <span class="s">HeavyDiag AI v${esc(D.version)}</span>`;
+  $('#tabbar').innerHTML = TABS.map(([k, t, i]) => {
+    const cur = k === S.view || (k === 'mas' && !TABS.some(x => x[0] === S.view));
+    return `<button ${k === 'mas' ? 'data-act="more"' : `data-go="${k}"`} ${cur ? 'aria-current="page"' : ''}>${ic(i)}<span>${t}</span></button>`;
+  }).join('');
+}
+
+function render() {
+  shell();
+  const v = $('#view');
+  v.className = 'view' + (S.view === 'diagnostico' && S.detail ? ' full' : '');
+  v.innerHTML = VIEWS[S.view]();
+  v.style.animation = 'none'; v.offsetHeight; v.style.animation = '';
+  AFTER[S.view] && AFTER[S.view]();
+  document.title = `${TITLES[S.view]} · HeavyDiag AI`;
+}
+/** Redibuja solo la vista sin animación (para escribir en buscadores). */
+function rerenderKeepFocus(id) {
+  const el = document.getElementById(id); const pos = el ? el.selectionStart : 0;
+  shell(); $('#view').innerHTML = VIEWS[S.view](); AFTER[S.view] && AFTER[S.view]();
+  const n = document.getElementById(id); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch {} }
+}
+
+const VIEWS = {}, AFTER = {};
+
+/* ═════════════ Inicio ═════════════ */
+VIEWS.inicio = () => {
+  const open = D.sessions.filter(s => s.status === 'abierto');
+  const cont = open[0];
+  const tech = (D.settings.technician || '').trim();
+  const steps = [
+    [!!tech, 'Escribe tu nombre', 'Aparece en las mediciones e informes', 'data-act="techForm"'],
+    [D.machines.length > 0, 'Agrega tu primera máquina', 'Modelo, PIN y ubicación', 'data-act="machineForm"'],
+    [D.documents.length > 0, 'Importa un manual', 'PDF o imágenes; el original se conserva', 'data-go="importar"']
+  ];
+  const welcome = steps.some(s => !s[0]) ? `
+    <section class="welcome"><h2>Primeros pasos</h2><p>HeavyDiag guarda todo en esta computadora y funciona sin internet.</p>
+      <div class="todo">${steps.map(([d, t, s, a], i) => `<button ${a} class="${d ? 'done' : ''}"><span class="n">${d ? ic('check') : i + 1}</span><span><b>${t}</b><small>${s}</small></span></button>`).join('')}</div></section>` : '';
+  const attention = [];
+  const unk = D.documents.filter(d => d.classification === 'desconocido').length;
+  const rev = D.documents.filter(d => d.classification === 'revision').length;
+  const err = D.imports.filter(i => i.outcome === 'error').length;
+  if (rev) attention.push(`<button class="li" data-act="libNode" data-node="revision"><span class="ic info">${ic('alert')}</span><span class="tx"><b>${rev} documento${rev > 1 ? 's' : ''} con modelo propuesto</b><small>Confirma o corrige la clasificación</small></span>${ic('chev')}</button>`);
+  if (unk) attention.push(`<button class="li" data-act="libNode" data-node="desconocido"><span class="ic warn">${ic('tag')}</span><span class="tx"><b>${unk} documento${unk > 1 ? 's' : ''} sin clasificar</b><small>Asigna modelo y tipo</small></span>${ic('chev')}</button>`);
+  if (err) attention.push(`<button class="li" data-go="importar"><span class="ic warn">${ic('alert')}</span><span class="tx"><b>${err} archivo${err > 1 ? 's' : ''} no se importaron</b><small>Revisa el motivo y reintenta</small></span>${ic('chev')}</button>`);
+  if (!D.lastBackup && D.machines.length) attention.push(`<button class="li" data-act="backupNow"><span class="ic acc">${ic('backup')}</span><span class="tx"><b>Aún no hay respaldos</b><small>Crea uno ahora</small></span>${ic('chev')}</button>`);
+  return `
+  ${welcome}
+  <div class="hello">
+    <section class="hero">
+      <small>${today()}</small>
+      <h1>${greet()}${tech ? ', ' + esc(tech.split(' ')[0]) : ''}. ¿Qué máquina revisamos hoy?</h1>
+      <p>Busca una máquina, un documento o un caso. Todo se guarda en esta computadora.</p>
+      <button class="bigsearch" data-act="palette">${ic('search')}<span>Buscar máquinas, documentos, casos…</span><kbd>Ctrl K</kbd></button>
+      <div class="qa">
+        <button class="main-qa" data-act="newDiag"><span class="ic">${ic('pulse')}</span><span><b>Nuevo diagnóstico</b><br><small>Por síntoma, código o ambos</small></span></button>
+        <button data-go="importar"><span class="ic">${ic('upload')}</span><span><b>Importar manual</b><br><small>PDF, imágenes o carpetas</small></span></button>
+        <button data-go="biblioteca"><span class="ic">${ic('library')}</span><span><b>Abrir biblioteca</b><br><small>${D.documents.length} documento${D.documents.length === 1 ? '' : 's'}</small></span></button>
+      </div>
+    </section>
+    <section class="card cont">
+      ${cont ? `
+        <div class="top">${tag('abierto')}<span class="faint" style="font-size:12px">${fmtWhen(cont.updated_at)}</span></div>
+        <small class="faint">Continuar caso</small>
+        <h2>${esc(cont.title)}</h2>
+        <span class="muted" style="font-size:13px">${esc(cont.machine_alias)} · ${modelLabel(cont.model_id)}</span>
+        <div class="machine-art">${art()}</div>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
+          <span class="faint" style="font-size:12px;flex:1">${cont.note_count} nota${cont.note_count === 1 ? '' : 's'} · ${cont.measurement_count} medición${cont.measurement_count === 1 ? '' : 'es'}</span>
+          <button class="btn primary sm" data-act="openSession" data-id="${cont.id}">Continuar ${ic('chev')}</button>
+        </div>` : `
+        <small class="faint">Casos abiertos</small>
+        <h2>Ningún caso en curso</h2>
+        <div class="machine-art">${art()}</div>
+        <p class="muted" style="margin:0 0 12px;font-size:13px">Cuando inicies un diagnóstico podrás retomarlo desde aquí.</p>
+        <div><button class="btn primary sm" data-act="newDiag">${ic('pulse')}Nuevo diagnóstico</button></div>`}
+    </section>
+  </div>
+  <div class="kpis">
+    <div class="card kpi"><small>${ic('excavator')}Modelos</small><b>${D.models.length}</b><span>${D.models.filter(m => m.is_pilot).length} piloto · ${D.machines.length} máquina${D.machines.length === 1 ? '' : 's'}</span></div>
+    <div class="card kpi"><small>${ic('library')}Documentos</small><b>${D.documents.length}</b><span>${D.documents.filter(d => d.classification === 'validado').length} validados · ${D.documents.filter(d => d.classification !== 'validado').length} por revisar</span></div>
+    <div class="card kpi"><small>${ic('pulse')}Casos abiertos</small><b>${open.length}</b><span>${D.sessions.filter(x => x.status === 'no_resuelto').length} sin resolver</span></div>
+    <div class="card kpi"><small>${ic('checkc')}Verificados</small><b>${D.sessions.filter(x => x.status === 'verificado').length}</b><span>Confirmados por un técnico</span></div>
+  </div>
+  <div class="grid split-home" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);margin-top:14px">
+    <section>
+      <div class="sec-h"><h2>Máquinas</h2><span class="sp"></span>${D.machines.length ? `<button class="link" data-go="maquinaria">Ver todas ${ic('chev')}</button>` : ''}</div>
+      ${D.machines.length ? `<div class="mcards">${D.machines.slice(0, 4).map(mc => `
+        <button class="mcard" data-act="openModel" data-id="${mc.model_id}">
+          <div class="machine-art">${art()}</div>
+          <div class="row"><b>${esc(mc.alias)}</b><span style="flex:1"></span>${mc.id === D.settings.activeMachine ? '<span class="tag acc">Activa</span>' : ''}</div>
+          <p>${modelLabel(mc.model_id)}${mc.site ? ' · ' + esc(mc.site) : ''}${mc.hour_meter != null ? ' · ' + fmtNum(mc.hour_meter) + ' h' : ''}</p>
+        </button>`).join('')}</div>`
+        : `<div class="card">${empty('excavator', 'Aún no hay máquinas', 'Registra cada máquina con su PIN para guardar su historial de diagnósticos.', `<button class="btn primary" data-act="machineForm">${ic('plus')}Agregar máquina</button>`)}</div>`}
+      <div class="sec-h" style="margin-top:22px"><h2>Actividad reciente</h2></div>
+      <div class="card list">${D.activity.length ? D.activity.slice(0, 6).map(activityRow).join('') : `<p class="faint" style="padding:16px 18px;margin:0">Sin actividad todavía.</p>`}</div>
+    </section>
+    <section>
+      <div class="sec-h"><h2>Estado del sistema</h2></div>
+      <div class="card">
+        <div class="sysrow">${ic('db')}<span>Base de datos local</span><span class="tag ok">Lista · ${fmtSize(D.dbSize)}</span></div>
+        <div class="sysrow">${ic('folder')}<span>Biblioteca</span><span class="mono faint" title="${esc(D.paths.libraryPath)}">${esc(D.paths.libraryPath)}</span></div>
+        <div class="sysrow">${ic(online() ? 'wifi' : 'wifioff')}<span>Conexión</span>${online() ? '<span class="tag ok">Disponible</span>' : '<span class="tag warn">Sin red</span>'}</div>
+        <div class="sysrow">${ic('sparkle')}<span>Asistente IA</span>${D.settings.aiMode === 'manual' ? '<span class="tag info">Manual</span>' : '<button class="tag" data-go="asistente">No configurado</button>'}</div>
+        <div class="sysrow">${ic('backup')}<span>Último respaldo</span><span class="faint">${D.lastBackup ? fmtWhen(D.lastBackup.created_at) : 'Ninguno'}</span></div>
+        <div class="sysrow">${ic('cpu')}<span>Motor de diagnóstico</span>${pend('v0.2')}</div>
+      </div>
+      ${attention.length ? `<div class="sec-h" style="margin-top:22px"><h2>Requiere tu atención</h2></div><div class="card list">${attention.join('')}</div>` : ''}
+    </section>
+  </div>`;
+};
+AFTER.inicio = () => { if (isMobile()) $('.split-home').style.gridTemplateColumns = 'minmax(0,1fr)'; };
+
+const ACTIVITY = {
+  'documento.importado': ['upload', 'acc', a => `Importado: ${a.after?.name || ''}`],
+  'clasificacion.corregida': ['tag', 'info', a => `Clasificación guardada: ${a.after?.title || ''}`],
+  'maquina.creada': ['excavator', 'acc', a => `Máquina agregada: ${a.after?.alias || ''}`],
+  'maquina.editada': ['edit', '', a => `Máquina editada: ${a.after?.alias || ''}`],
+  'modelo.creado': ['excavator', '', a => `Modelo agregado: ${a.after?.name || ''}`],
+  'variante.creada': ['excavator', '', a => `Variante agregada: ${a.after?.name || ''}`],
+  'sesion.creada': ['pulse', 'info', a => `Caso iniciado: ${a.after?.title || ''}`],
+  'sesion.estado': ['checkc', 'ok', a => `Caso marcado como ${(STATUS[a.after?.status] || [, a.after?.status])[1].toLowerCase()}`],
+  'medicion.registrada': ['meter', '', a => `Medición: ${a.after?.label || ''} = ${a.after?.value} ${a.after?.unit}`],
+  'respaldo.creado': ['backup', 'ok', a => `Respaldo creado (${a.after?.files ?? 0} archivos)`],
+  'respaldo.restaurado': ['backup', 'warn', () => 'Respaldo restaurado'],
+  'informe.exportado': ['report', '', () => 'Informe exportado a PDF'],
+  'ajuste.cambiado': ['gear', '', a => `Ajuste cambiado: ${a.entity_id}`],
+  'biblioteca.ruta': ['folder', '', () => 'Carpeta de biblioteca cambiada'],
+  'fabricante.creado': ['tag', '', a => `Fabricante agregado: ${a.after?.name || ''}`]
+};
+function activityRow(a) {
+  const [i, tone, f] = ACTIVITY[a.action] || ['info', '', () => a.action];
+  return `<div class="li"><span class="ic ${tone}">${ic(i)}</span><span class="tx"><b>${esc(f(a))}</b><small>${esc(a.actor)}</small></span><time>${fmtWhen(a.at)}</time></div>`;
+}
+
+/* ═════════════ Maquinaria ═════════════ */
+VIEWS.maquinaria = () => {
+  if (!S.modelSel || !model(S.modelSel)) S.modelSel = (D.models[0] || {}).id;
+  const q = S.mQuery.toLowerCase();
+  const list = D.models.filter(m => (!S.mMfr || m.manufacturer_id === S.mMfr) && (!q || `${m.manufacturer} ${m.name} ${m.equipment_type}`.toLowerCase().includes(q)));
+  const mo = model(S.modelSel);
+  const listHtml = `
+    <div class="pane">
+      <label class="field">${ic('search')}<input id="mq" placeholder="Filtrar modelos" value="${esc(S.mQuery)}"></label>
+      <div class="chips" style="margin-top:10px">
+        <button class="fchip" data-act="mMfr" data-k="" aria-pressed="${!S.mMfr}">Todos</button>
+        ${D.manufacturers.map(f => `<button class="fchip" data-act="mMfr" data-k="${f.id}" aria-pressed="${S.mMfr === f.id}">${esc(f.name)}</button>`).join('')}
+      </div>
+      <div class="mlist">${list.map(m => `
+        <button class="mitem" data-act="selModel" data-id="${m.id}" aria-current="${m.id === S.modelSel}">
+          <span class="thumb">${art()}</span>
+          <span><b>${modelLabel(m.id)}</b><small>${esc(m.equipment_type)} · ${m.machine_count} máquina${m.machine_count === 1 ? '' : 's'}</small></span>
+        </button>`).join('') || '<p class="faint" style="padding:10px">Ningún modelo coincide.</p>'}
+      </div>
+      <button class="btn" style="width:100%;margin-top:12px" data-act="modelForm">${ic('plus')}Agregar modelo</button>
+    </div>`;
+  if (!mo) return `<div class="ph"><div><h1>Maquinaria</h1></div></div>${listHtml}`;
+  const docs = D.documents.filter(d => d.models.includes(mo.id));
+  const machines = D.machines.filter(x => x.model_id === mo.id);
+  const cases = D.sessions.filter(s => s.model_id === mo.id);
+  const tabs = [['resumen', 'Resumen'], ['maquinas', `Máquinas (${machines.length})`], ['docs', `Documentación (${docs.length})`], ['casos', `Casos (${cases.length})`]];
+  const body = {
+    resumen: `
+      <div class="grid g2">
+        <div class="card"><div class="card-h"><h3>Variantes y rangos de serie</h3><span class="sp"></span><button class="btn sm" data-act="variantForm" data-id="${mo.id}">${ic('plus')}Variante</button></div>
+          ${mo.variants.length ? `<table><thead><tr><th>Variante</th><th>Rango de serie</th></tr></thead><tbody>
+          ${mo.variants.map(v => `<tr><td><b>${esc(v.name)}</b></td><td>${v.ranges.length ? v.ranges.map(r => esc(r.prefix)).join(', ') : pend('Sin verificar')}</td></tr>`).join('')}
+          </tbody></table>` : `<p class="faint" style="margin:0;padding:14px 18px;font-size:13px">Sin variantes registradas.</p>`}
+          <p class="faint" style="font-size:12px;margin:0;padding:10px 18px 14px">Los rangos de serie se completan solo con una fuente trazable (publicación, revisión y página) — fase 03.</p>
+        </div>
+        <div class="card"><div class="card-h"><h3>Sistemas</h3></div>
+          <div class="chips" style="padding:14px">${mo.systems.map(s => `<span class="fchip" style="display:inline-flex;align-items:center">${esc(s)}</span>`).join('')}</div>
+        </div>
+      </div>`,
+    maquinas: machines.length ? `<div class="card"><table class="stack"><thead><tr><th>Máquina</th><th>PIN / serie</th><th>Ubicación</th><th class="num">Horómetro</th><th></th></tr></thead><tbody>
+      ${machines.map(x => `<tr><td><b>${esc(x.alias)}</b>${x.variant_name ? `<br><small class="faint">${esc(x.variant_name)}</small>` : ''}</td><td class="mono">${esc(x.pin || '—')}</td><td>${esc(x.site || '—')}</td><td class="num">${x.hour_meter != null ? fmtNum(x.hour_meter) + ' h' : '—'}</td>
+      <td class="num nowrap"><button class="btn sm ghost" data-act="machineForm" data-id="${x.id}">${ic('edit')}Editar</button> <button class="btn sm" data-act="setMachine" data-id="${x.id}">${x.id === D.settings.activeMachine ? ic('check') + 'Activa' : 'Usar'}</button></td></tr>`).join('')}
+      </tbody></table></div><button class="btn" style="margin-top:12px" data-act="machineForm" data-model="${mo.id}">${ic('plus')}Agregar máquina</button>`
+      : empty('excavator', 'Sin máquinas de este modelo', 'Agrega una máquina con su PIN para guardar su historial.', `<button class="btn primary" data-act="machineForm" data-model="${mo.id}">${ic('plus')}Agregar máquina</button>`),
+    docs: docs.length ? `<div class="card">${docs.map(d => resultRow(d)).join('')}</div>` : empty('library', 'Sin documentación', 'Importa un manual y asígnalo a este modelo.', `<button class="btn primary" data-go="importar">${ic('upload')}Importar</button>`),
+    casos: cases.length ? `<div class="card list">${cases.map(caseRow).join('')}</div>` : empty('pulse', 'Sin casos', 'Los diagnósticos de este modelo aparecerán aquí.')
+  }[S.modelTab];
+  const detail = `
+    <div>
+      ${isMobile() ? `<button class="btn ghost sm" data-act="backModels" style="margin-bottom:10px">${ic('chevl')}Modelos</button>` : ''}
+      <section class="fhero">
+        <div>
+          <div class="chips">${mo.is_pilot ? '<span class="tag ok">' + ic('checkc') + 'Modelo piloto</span>' : ''}<span class="tag">${esc(mo.equipment_type)}</span></div>
+          <h1>${modelLabel(mo.id)}</h1>
+          <p>${esc(mo.manufacturer)} · ${mo.variants.length} variante${mo.variants.length === 1 ? '' : 's'} · ${docs.length} documento${docs.length === 1 ? '' : 's'}</p>
+          <div class="chips"><button class="btn primary" data-act="newDiag">${ic('pulse')}Nuevo diagnóstico</button><button class="btn" data-act="machineForm" data-model="${mo.id}">${ic('plus')}Agregar máquina</button></div>
+        </div>
+        <div class="art">${art()}</div>
+      </section>
+      <div class="tabs" role="tablist">${tabs.map(([k, t]) => `<button role="tab" aria-selected="${S.modelTab === k}" data-act="modelTab" data-k="${k}">${t}</button>`).join('')}</div>
+      ${body}
+    </div>`;
+  return `
+  <div class="ph"><div><h1>Maquinaria</h1><p>Fabricantes, modelos, variantes y máquinas identificadas por PIN.</p></div></div>
+  ${isMobile() ? (S.modelOpenMobile ? detail : listHtml) : `<div class="split">${listHtml}${detail}</div>`}`;
+};
+AFTER.maquinaria = () => { const q = $('#mq'); q && q.addEventListener('input', e => { S.mQuery = e.target.value; rerenderKeepFocus('mq'); }); };
+
+function caseRow(s) {
+  return `<button class="li" data-act="openSession" data-id="${s.id}"><span class="ic ${STATUS[s.status][0]}">${ic(STATUS[s.status][2])}</span>
+    <span class="tx"><b>${esc(s.title)}</b><small>${esc(s.machine_alias)} · ${modelLabel(s.model_id)} · ${MODE_L[s.mode]}</small></span>${tag(s.status)}<time>${fmtWhen(s.updated_at)}</time></button>`;
+}
+
+/* ═════════════ Biblioteca ═════════════ */
+function hl(text, q) {
+  const t = esc(text);
+  const words = (q || '').trim().split(/\s+/).filter(w => w.length > 1).map(w => esc(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return words.length ? t.replace(new RegExp('(' + words.join('|') + ')', 'gi'), '<mark>$1</mark>') : t;
+}
+function resultRow(d) {
+  const cand = d.candidates.find(c => c.field === 'modelo');
+  return `<div class="res">${docIcon(d)}
+    <div class="tx"><b>${hl(d.title, S.libQuery)}</b>
+      <div class="meta">${tag(d.classification)}${d.models.map(m => `<span class="tag">${modelLabel(m)}</span>`).join('')}
+        <span class="faint" style="font-size:12px">${esc(d.kind_label)}${d.revision_label ? ' · Rev. ' + esc(d.revision_label) : ''}${d.page_count ? ' · ' + d.page_count + ' pág.' : ''}${d.language ? ' · ' + esc(d.language.toUpperCase()) : ''}</span></div>
+      ${cand ? `<p class="snip">Modelo propuesto: <b>${cand.value.split(',').map(modelLabel).join(', ')}</b> <span class="faint">· evidencia débil (nombre de archivo)</span></p>` : ''}
+      <p class="snip faint mono" style="font-size:11.5px">${hl(d.original_name || '', S.libQuery)} · ${fmtSize(d.size_bytes)} · SHA-256 ${esc((d.sha256 || '').slice(0, 12))}… · ${fmtWhen(d.imported_at)}</p>
+    </div>
+    <div class="acts">
+      <button class="btn sm" data-act="openDoc" data-id="${d.id}">${ic('ext')}Abrir original</button>
+      ${cand ? `<button class="btn sm primary" data-act="acceptCand" data-id="${d.id}">${ic('check')}Aceptar modelo</button>` : ''}
+      <button class="btn sm ghost" data-act="classify" data-id="${d.id}">${ic('edit')}${d.classification === 'validado' ? 'Editar' : 'Clasificar'}</button>
+      <button class="btn sm ghost" data-act="docInfo" data-id="${d.id}">${ic('info')}Detalles</button>
+    </div></div>`;
+}
+VIEWS.biblioteca = () => {
+  const st = k => D.documents.filter(d => d.classification === k).length;
+  const filt = d => S.libNode === 'todo' ? true : S.libNode.startsWith('m:') ? d.models.includes(S.libNode.slice(2)) : S.libNode.startsWith('k:') ? d.doc_kind === S.libNode.slice(2) : d.classification === S.libNode;
+  const q = S.libQuery.trim().toLowerCase();
+  const words = q ? q.split(/\s+/) : [];
+  const list = D.documents.filter(filt).filter(d => !words.length || words.every(w => `${d.title} ${d.original_name} ${d.kind_label}`.toLowerCase().includes(w)));
+  const kinds = [...new Set(D.documents.map(d => d.doc_kind))];
+  const nb = (k, t, n, sub) => `<button class="${sub ? 'sub' : ''}" data-act="libNode" data-node="${esc(k)}" aria-pressed="${S.libNode === k}">${t}<span class="n">${n}</span></button>`;
+  if (!D.documents.length) return `
+    <div class="ph"><div><h1>Biblioteca</h1><p>Manuales y documentos locales. Los originales se conservan intactos y se identifican por SHA-256.</p></div></div>
+    <div class="card">${empty('library', 'Tu biblioteca está vacía', 'Importa manuales de servicio, esquemas o fotos. HeavyDiag guarda una copia exacta del original y detecta duplicados.', `<button class="btn primary" data-go="importar">${ic('upload')}Importar documentos</button>`)}</div>`;
+  return `
+  <div class="ph"><div><h1>Biblioteca</h1><p>Manuales y documentos locales. Los originales se conservan intactos y se identifican por SHA-256.</p></div><span class="sp"></span>
+    <div class="acts"><button class="btn primary" data-go="importar">${ic('upload')}Importar</button></div></div>
+  <div class="split">
+    <aside class="pane card lib-tree"><div class="tree">
+      ${nb('todo', 'Todos los documentos', D.documents.length)}
+      <div class="th">Por modelo</div>
+      ${D.models.map(m => nb('m:' + m.id, modelLabel(m.id), D.documents.filter(d => d.models.includes(m.id)).length, 1)).join('')}
+      <div class="th">Por tipo</div>
+      ${kinds.map(k => nb('k:' + k, esc(D.kinds[k] || k), D.documents.filter(d => d.doc_kind === k).length, 1)).join('')}
+      <div class="th">Estado</div>
+      ${nb('validado', 'Validados', st('validado'), 1)}${nb('provisional', 'Provisionales', st('provisional'), 1)}${nb('revision', 'Revisión pendiente', st('revision'), 1)}${nb('desconocido', 'Sin clasificar', st('desconocido'), 1)}
+    </div></aside>
+    <section>
+      <label class="field" style="height:44px">${ic('search')}<input id="lq" placeholder="Buscar por título o nombre de archivo" value="${esc(S.libQuery)}"></label>
+      <p class="faint" style="font-size:12px;margin:8px 2px 14px">${ic('info')} La búsqueda dentro del texto de las páginas llega en la fase 04, cuando se extraiga el texto de los manuales.</p>
+      <div class="sec-h"><span class="muted" style="font-size:13px">${list.length} documento${list.length === 1 ? '' : 's'}</span></div>
+      <div class="card">${list.map(resultRow).join('') || empty('search', 'Sin resultados', 'Ningún documento coincide con este filtro o búsqueda.')}</div>
+    </section>
+  </div>`;
+};
+AFTER.biblioteca = () => { const q = $('#lq'); let t; q && q.addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { S.libQuery = e.target.value; rerenderKeepFocus('lq'); }, 120); }); };
+
+/* ═════════════ Importar ═════════════ */
+const STEPS = [['validar', 'Validar'], ['hash', 'SHA-256'], ['copiar', 'Copiar original'], ['registrar', 'Registrar']];
+VIEWS.importar = () => `
+  <div class="ph"><div><h1>Importar documentos</h1><p>Arrastra manuales, esquemas o fotos. No hace falta llenar datos antes: después confirmas el modelo.</p></div></div>
+  <div class="drop" id="drop">
+    <div class="ic">${ic('upload')}</div>
+    <h2>Suelta archivos o carpetas aquí</h2>
+    <p>PDF, JPG, PNG, TIFF, WEBP, DOCX y TXT · hasta 500 MB por archivo. Se guarda una copia exacta; el original no se modifica.</p>
+    <div class="acts">
+      <button class="btn primary" data-act="pickFiles">${ic('file')}Seleccionar archivos</button>
+      <button class="btn" data-act="pickFolder">${ic('folder')}Seleccionar carpeta</button>
+    </div>
+  </div>
+  <div class="sec-h sec"><h2>Cola de importación</h2><span class="faint" style="font-size:12.5px" id="qCount">${qCount()}</span><span class="sp"></span>
+    ${D.imports.some(i => !i.outcome) ? `<button class="btn sm ghost" data-act="cancelImports">Cancelar en curso</button>` : ''}
+    ${D.imports.some(i => i.outcome) ? `<button class="btn sm ghost" data-act="clearQueue">Limpiar lista</button>` : ''}</div>
+  <div class="card" id="queue">${D.imports.length ? D.imports.map(queueItem).join('') : empty('upload', 'La cola está vacía', 'Cada archivo pasa por: validar formato, calcular su huella SHA-256, detectar duplicados, copiar el original a la biblioteca y registrarlo.')}</div>
+  <p class="faint" style="font-size:12px;margin-top:10px">${ic('info')} Extracción de texto, OCR de escaneos y clasificación por contenido: fase 03.</p>`;
+const qCount = () => D.imports.length ? `${D.imports.filter(q => q.outcome).length} de ${D.imports.length} procesados` : '';
+function queueItem(q) {
+  const running = !q.outcome;
+  const icon = { error: 'alert', cancelado: 'x', duplicado: 'copy', importado: 'checkc' }[q.outcome] || 'file';
+  const tone = { error: 'warn', cancelado: '', duplicado: 'info', importado: 'ok' }[q.outcome] || 'acc';
+  const idx = STEPS.findIndex(s => s[0] === q.step);
+  const doneAll = q.outcome === 'importado';
+  const pipe = STEPS.map(([k, l], i) => {
+    let c = '';
+    if (doneAll || i < idx || (q.outcome === 'duplicado' && i <= 1)) c = 'done';
+    else if (i === idx) c = running ? 'run' : (['error', 'cancelado'].includes(q.outcome) ? 'fail' : '');
+    return `<span class="${c}">${c === 'done' ? ic('check') : c === 'run' ? '<i class="spin"></i>' : c === 'fail' ? ic('x') : ''}${l}</span>`;
+  }).join('') + `<span>${ic('info')}Extraer texto · fase 03</span>`;
+  let extra = '';
+  if (q.outcome === 'error' || q.outcome === 'cancelado') extra = `<div class="cand"><span class="tx"><b>${q.outcome === 'error' ? 'No se pudo importar:' : 'Cancelado.'}</b> ${esc(q.error_message || '')} ${q.outcome === 'error' ? 'Los demás archivos continúan.' : ''}</span><button class="btn sm" data-act="retry" data-id="${q.id}">${ic('refresh')}Reintentar</button></div>`;
+  if (q.outcome === 'duplicado') extra = `<div class="cand"><span class="tx"><b>Duplicado exacto</b> de “${esc(q.duplicate_title || '')}”. Misma huella SHA-256: no se guarda una segunda copia.</span></div>`;
+  if (q.outcome === 'importado' && q.document_id) {
+    const d = doc(q.document_id);
+    if (d) {
+      const cand = d.candidates.find(c => c.field === 'modelo');
+      extra = `<div class="cand"><span class="tx">${cand ? `Modelo propuesto: <b>${cand.value.split(',').map(modelLabel).join(', ')}</b> · evidencia débil (nombre de archivo)` : 'Sin modelo identificado'} ${tag(d.classification)}</span>
+        ${cand ? `<button class="btn sm primary" data-act="acceptCand" data-id="${d.id}">${ic('check')}Aceptar</button>` : ''}
+        <button class="btn sm" data-act="classify" data-id="${d.id}">${ic('edit')}${d.classification === 'validado' ? 'Editar' : 'Clasificar'}</button></div>`;
+    }
+  }
+  return `<div class="qitem" id="q-${q.id}">
+    <div class="qrow"><span class="li" style="padding:0;border:0;width:auto"><span class="ic ${tone}">${ic(icon)}</span></span>
+      <span class="tx"><b>${esc(q.name)}</b><small>${esc(q.path)}${q.sha256 ? ` · <span class="mono">SHA-256 ${esc(q.sha256.slice(0, 8))}…${esc(q.sha256.slice(-4))}</span>` : ''}</small></span>
+    </div>
+    <div class="pipe">${pipe}</div>
+    ${running ? `<div class="bar"><i style="width:${Math.round(Math.max(0, idx + .5) / STEPS.length * 100)}%"></i></div>` : ''}
+    ${extra}</div>`;
+}
+AFTER.importar = () => {
+  const dz = $('#drop');
+  ['dragenter', 'dragover'].forEach(e => dz.addEventListener(e, ev => { ev.preventDefault(); dz.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(e => dz.addEventListener(e, ev => { ev.preventDefault(); dz.classList.remove('over'); }));
+  dz.addEventListener('drop', async ev => {
+    const files = await hd.droppedFiles(ev.dataTransfer.files);
+    if (!files.length) return toast('No se pudieron leer los archivos soltados. Usa “Seleccionar archivos”.', 'warn');
+    startImport(files, 'arrastrar');
+  });
+};
+async function startImport(files, source) {
+  if (!files.length) return;
+  await run(() => call('importFiles', files, source));
+  toast(`${files.length} archivo${files.length > 1 ? 's' : ''} en cola`);
+  D = await call('snapshot');
+  if (S.view !== 'importar') go('importar'); else render();
+}
+/* Progreso en vivo desde el proceso principal */
+let importRefresh;
+hd.on('import:progress', row => {
+  if (!D) return;
+  const i = D.imports.findIndex(x => x.id === row.id);
+  if (i >= 0) D.imports[i] = row; else D.imports.unshift(row);
+  if (S.view === 'importar') { const el = $('#q-' + row.id); if (el) el.outerHTML = queueItem(row); const c = $('#qCount'); if (c) c.textContent = qCount(); }
+  if (row.outcome) { clearTimeout(importRefresh); importRefresh = setTimeout(refresh, 250); }
+});
+hd.on('import:job', j => toast(j.status === 'terminado' ? 'Importación terminada' : j.status === 'cancelado' ? 'Importación cancelada' : 'Importación terminada con errores', j.status === 'terminado' ? 'ok' : 'warn'));
+hd.on('toast', t => toast(t.text, t.tone));
+
+/* ═════════════ Diagnóstico ═════════════ */
+VIEWS.diagnostico = () => {
+  const s = S.detail;
+  if (!s) return `
+    <div class="ph"><div><h1>Diagnóstico</h1><p>Registra el síntoma, los códigos leídos y tus mediciones. Todo queda guardado por máquina.</p></div></div>
+    <div class="card">${empty('pulse', 'No hay casos todavía', D.machines.length ? 'Inicia un diagnóstico para la máquina activa.' : 'Primero agrega una máquina; después podrás iniciar su diagnóstico.',
+      D.machines.length ? `<button class="btn primary" data-act="newDiag">${ic('pulse')}Nuevo diagnóstico</button>` : `<button class="btn primary" data-act="machineForm">${ic('plus')}Agregar máquina</button>`)}</div>`;
+  const m = machine(s.machine_id);
+  const events = [
+    ...s.notes.map(n => ({ at: n.created_at, html: noteHtml(n) })),
+    ...s.measurements.map(x => ({ at: x.measured_at, html: measureHtml(x, s.steps.find(st => st.id === x.step_id)) })),
+    ...s.codes.map(c => ({ at: c.read_at, html: codeHtml(c) }))
+  ].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+  const openState = s.status === 'abierto';
+  return `
+  <div class="mseg"><div class="seg">${[['ctx', 'Contexto'], ['steps', 'Registro'], ['ev', 'Evidencia']].map(([k, t]) => `<button data-act="diagTab" data-k="${k}" aria-pressed="${(S.diagTab || 'steps') === k}">${t}</button>`).join('')}</div></div>
+  <div class="diag" data-tab="${S.diagTab || 'steps'}">
+    <aside class="dcol l">
+      <div class="lbl-s">Máquina</div>
+      <div class="ctx" style="cursor:default"><span class="thumb">${art()}</span><div><b>${esc(m ? m.alias : s.machine_alias)}</b><small>${modelLabel(s.model_id)}${m && m.pin ? ' · ' + esc(m.pin) : ''}</small></div></div>
+      <div class="lbl-s">Serie</div>
+      <div class="noev" style="margin:0">${ic('info')}<span>Rango de serie sin verificar: las fuentes se filtrarán por modelo, no por serie.</span></div>
+      <div class="lbl-s">Modo</div>
+      <div><span class="tag">${MODE_L[s.mode]}</span></div>
+      <div class="lbl-s">Hipótesis</div>
+      <div class="noev" style="margin:0">${ic('cpu')}<span>El motor que propone causas y pasos llega en la <b>v0.2</b>. Por ahora registra observaciones, códigos y mediciones: quedarán disponibles para el motor.</span></div>
+      <div class="lbl-s">Otros casos abiertos</div>
+      ${D.sessions.filter(x => x.status === 'abierto' && x.id !== s.id).map(x => `<button class="mitem" style="width:100%;padding:6px 8px" data-act="openSession" data-id="${x.id}"><span><b style="font-size:13px">${esc(x.title)}</b><small>${esc(x.machine_alias)} · ${fmtWhen(x.updated_at)}</small></span></button>`).join('') || '<p class="faint" style="font-size:12.5px;margin:0">Ninguno.</p>'}
+    </aside>
+    <section class="dcol c">
+      <div class="dhead"><div><h1>${esc(s.title)}</h1><span class="faint" style="font-size:12px">${esc(s.machine_alias)} · ${MODE_L[s.mode]} · iniciado ${fmtWhen(s.created_at)}${s.technician ? ' · ' + esc(s.technician) : ''}</span></div><span class="sp"></span>${tag(s.status)}
+        ${openState ? `<button class="btn sm" data-act="statusForm">${ic('checkc')}Cerrar caso</button>` : `<button class="btn sm" data-act="reopen">${ic('refresh')}Reabrir</button>`}
+        <button class="btn sm" data-act="toReport">${ic('report')}Informe</button></div>
+      <div class="timeline">
+        ${events.map(e => e.html).join('')}
+        ${s.conclusion ? `<div class="banner"><span class="ic" style="background:var(--ok-soft);color:var(--ok)">${ic('shield')}</span><div><b>${s.status === 'verificado' ? 'Causa confirmada en campo' : 'Conclusión'}</b><p class="noteitem">${esc(s.conclusion)}</p>${s.verified_by ? `<p class="faint" style="font-size:12px;margin-top:4px">Verificado por ${esc(s.verified_by)} · ${fmtWhen(s.verified_at)}</p>` : ''}</div></div>` : ''}
+        ${openState ? measureForm() : ''}
+      </div>
+      ${openState ? `<div class="composer"><div class="box">
+        <div class="seg" style="align-self:center"><button data-act="composeKind" data-k="nota" aria-pressed="${S.composeKind === 'nota'}">Nota</button><button data-act="composeKind" data-k="codigo" aria-pressed="${S.composeKind === 'codigo'}">Código</button></div>
+        <textarea id="note" rows="1" placeholder="${S.composeKind === 'codigo' ? 'Código leído en el monitor o escáner, tal cual aparece' : 'Anota una observación o un resultado…'}"></textarea>
+        <button class="btn primary sm icon" data-act="sendNote" title="Agregar">${ic('send')}</button></div></div>` : ''}
+    </section>
+    <aside class="dcol r">
+      <div class="lbl-s">Evidencia documental</div>
+      ${s.evidence.length ? s.evidence.map(e => `<div class="ev"><div class="h"><b>${esc(e.title)}</b></div>${e.quote ? `<q>${esc(e.quote)}</q>` : ''}<div class="f">pág. ${esc(e.printed_label || e.page_index)}<span class="sp"></span><button class="link" data-act="openDoc" data-id="${e.document_id}">Abrir ${ic('ext')}</button></div></div>`).join('')
+        : `<div class="noev" style="margin:0">${ic('library')}<span>Las citas a manuales (documento, revisión y página) aparecerán cuando la biblioteca tenga el texto indexado — fase 04.</span></div>`}
+      <div class="lbl-s">Documentos de este modelo</div>
+      ${D.documents.filter(d => d.models.includes(s.model_id)).slice(0, 6).map(d => `<div class="ev"><div class="h">${docIcon(d, 'sm')}<b>${esc(d.title)}</b></div><div class="f">${esc(d.kind_label)}<span class="sp"></span><button class="link" data-act="openDoc" data-id="${d.id}">Abrir ${ic('ext')}</button></div></div>`).join('')
+        || '<p class="faint" style="font-size:12.5px;margin:0">Ninguno asignado a este modelo.</p>'}
+    </aside>
+  </div>`;
+};
+function noteHtml(n) {
+  const who = { tecnico: ['T', 'Técnico'], externo: [ic('sparkle'), 'Respuesta externa pegada · no verificada'], ia: [ic('sparkle'), 'Asistente · no verificado'], sistema: [ic('pulse'), 'HeavyDiag'] }[n.author] || ['?', n.author];
+  return `<div class="msg ${n.author === 'externo' ? 'ext' : n.author === 'tecnico' ? '' : 'sys'}"><span class="av">${who[0]}</span><div class="bubble"><div class="who"><b>${who[1]}</b> · ${fmtWhen(n.created_at)}</div><p class="noteitem">${esc(n.body)}</p></div></div>`;
+}
+function measureHtml(x, step) {
+  return `<div class="msg sys"><span class="av">${ic('meter')}</span><div class="bubble"><div class="stepc"><div class="h">${ic('checkc')}<b>${esc(step ? step.title : 'Medición')}</b><span class="tag ok">Realizado</span></div>
+    <div class="b">Valor medido: <b style="color:var(--ink)">${fmtNum(x.value)} ${esc(x.unit)}</b> · ${fmtWhen(x.measured_at)}<br>
+    ${step && step.safety_confirmed_at ? `<span class="faint">Seguridad confirmada por ${esc(step.safety_confirmed_by)}</span><br>` : ''}
+    <div class="noev">${ic('info')}<span><b>Sin valor esperado.</b> Ningún documento indexado indica el valor correcto para esta serie. HeavyDiag no inventa valores: compáralo con el manual aplicable.</span></div></div></div></div></div>`;
+}
+function codeHtml(c) {
+  return `<div class="msg"><span class="av">${ic('barcode')}</span><div class="bubble"><div class="who"><b>Código leído</b> · ${fmtWhen(c.read_at)}</div>
+    <p><span class="code">${esc(c.code_text)}</span> ${c.fault_code_id ? `· ${esc(c.documented_description || '')}` : '<span class="tag warn">Sin evidencia documental</span>'}</p></div></div>`;
+}
+function measureForm() {
+  return `<div class="msg sys"><span class="av">${ic('meter')}</span><div class="bubble"><div class="stepc now"><div class="h">${ic('meter')}<b>Registrar una medición</b></div><div class="b">
+    <div class="safety">${ic('alert')}<div><b>Antes de medir</b><br>Sigue las condiciones de seguridad del manual aplicable (máquina estacionada en terreno nivelado, equipo de trabajo apoyado, bloqueo según procedimiento).</div></div>
+    <label class="check"><input type="checkbox" id="safe" ${S.safetyOk ? 'checked' : ''}> Confirmo que se cumplen las condiciones de seguridad</label>
+    <div id="measureBox" class="${S.safetyOk ? '' : 'locked'}">
+      <div class="measure" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 90px auto">
+        <input class="inp" id="mlabel" placeholder="Qué mediste (ej. tensión en el conector del monitor)" maxlength="120">
+        <input class="inp" id="mval" inputmode="decimal" placeholder="Valor">
+        <select class="inp" id="munit">${D.units.map(u => `<option>${esc(u)}</option>`).join('')}</select>
+        <button class="btn primary" data-act="saveMeasure">${ic('check')}Registrar</button>
+      </div>
+    </div></div></div></div></div>`;
+}
+AFTER.diagnostico = () => {
+  const c = $('#safe');
+  c && c.addEventListener('change', e => { S.safetyOk = e.target.checked; $('#measureBox').classList.toggle('locked', !S.safetyOk); });
+  const n = $('#note');
+  if (n) {
+    n.addEventListener('input', () => { n.style.height = 'auto'; n.style.height = n.scrollHeight + 'px'; });
+    n.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ACT.sendNote(); } });
+  }
+};
+
+/* ═════════════ Códigos DTC ═════════════ */
+VIEWS.codigos = () => `
+  <div class="ph"><div><h1>Códigos DTC</h1><p>Búsqueda exacta en los códigos que aparezcan en tus manuales indexados. HeavyDiag no incluye catálogos inventados.</p></div></div>
+  <div class="card">${D.faultCodeCount ? '' : empty('barcode', 'Aún no hay códigos indexados', 'Los códigos se extraerán del texto de tus manuales con su página de origen (fase 04). Mientras tanto, registra los códigos leídos dentro de cada caso de diagnóstico.',
+    `<button class="btn" data-go="diagnostico">${ic('pulse')}Ir a Diagnóstico</button>`)}</div>`;
+
+/* ═════════════ Diagramas ═════════════ */
+VIEWS.diagramas = () => {
+  const list = D.documents.filter(d => ['esquema_electrico', 'esquema_hidraulico'].includes(d.doc_kind));
+  return `
+  <div class="ph"><div><h1>Diagramas</h1><p>Esquemas eléctricos e hidráulicos de tu biblioteca. El visor integrado con zoom y trazado de circuitos llega en la fase 07; por ahora se abren en tu visor de PDF.</p></div><span class="sp"></span>${pend('Visor integrado · fase 07')}</div>
+  <div class="card">${list.length ? list.map(resultRow).join('') : empty('schematic', 'Sin esquemas en la biblioteca', 'Clasifica un documento como “Esquema eléctrico” o “Esquema hidráulico” para verlo aquí.', `<button class="btn" data-go="biblioteca">${ic('library')}Ir a la biblioteca</button>`)}</div>`;
+};
+
+/* ═════════════ Asistente IA ═════════════ */
+VIEWS.asistente = () => {
+  const mode = D.settings.aiMode === 'manual' ? 'manual' : 'none';
+  const modes = [['none', 'Desactivado'], ['manual', 'Manual']];
+  if (!S.aiSession || !D.sessions.some(s => s.id === S.aiSession)) S.aiSession = (D.sessions.find(s => s.status === 'abierto') || D.sessions[0] || {}).id || '';
+  const body = mode === 'none'
+    ? `<div class="banner"><span class="ic">${ic('info')}</span><div><b>El asistente está desactivado</b><p>HeavyDiag funciona completo sin IA. Activa el modo manual para preparar una consulta con el contexto de tu caso, pegarla tú mismo en ChatGPT y guardar la respuesta en el caso.</p>
+        <div class="chips" style="margin-top:12px"><button class="btn primary sm" data-act="aiMode" data-k="manual">Usar modo manual</button></div></div></div>`
+    : `<div class="banner"><span class="ic">${ic('copy')}</span><div><b>Modo manual</b><p>Nada se envía automáticamente. Copias la consulta, la pegas en ChatGPT y traes la respuesta, que queda marcada como “no verificada”.</p></div></div>
+      <div class="card pad" style="margin-top:14px"><div class="form">
+        <label>Caso<select class="inp" id="aiSess"><option value="">Sin caso (consulta general)</option>${D.sessions.map(s => `<option value="${s.id}" ${s.id === S.aiSession ? 'selected' : ''}>${esc(s.title)} · ${esc(s.machine_alias)}</option>`).join('')}</select></label>
+        <div class="checks">
+          <label class="check"><input type="checkbox" id="cx1" checked> Modelo de la máquina</label>
+          <label class="check"><input type="checkbox" id="cx2" checked> Notas y códigos del caso</label>
+          <label class="check"><input type="checkbox" id="cx3"> Mediciones registradas</label>
+        </div>
+        <label>Tu pregunta<textarea class="inp" id="aiq" placeholder="Ej. ¿Qué revisarías primero si el monitor no enciende pero el motor arranca?"></textarea></label>
+        <div><button class="btn primary" data-act="aiPrepare">${ic('send')}Preparar consulta</button></div>
+      </div></div>
+      ${S.aiDraft ? `<div class="manual card pad" style="margin-top:14px"><div class="sec-h" style="margin:0"><h3>Consulta preparada — esto es todo lo que saldrá de la app</h3><span class="sp"></span><button class="btn sm" data-act="copyDraft">${ic('copy')}Copiar</button></div>
+        <pre>${esc(S.aiDraft)}</pre><label class="form"><span class="faint" style="font-size:12.5px">Pega aquí la respuesta de ChatGPT</span><textarea class="inp" id="paste" placeholder="Respuesta…"></textarea></label>
+        <div><button class="btn primary sm" data-act="savePaste">${ic('check')}Guardar en el caso</button></div></div>` : ''}`;
+  return `
+  <div class="ph"><div><h1>Asistente IA</h1><p>Consulta con el contexto de tu caso. Tú decides qué sale de esta computadora.</p></div><span class="sp"></span>
+    <div class="seg">${modes.map(([k, t]) => `<button data-act="aiMode" data-k="${k}" aria-pressed="${mode === k}">${t}</button>`).join('')}</div></div>
+  <div style="max-width:820px">${body}
+    <div class="card" style="margin-top:14px">
+      <div class="set-row"><span class="ic" style="background:#64748B">${ic('sparkle')}</span><span class="tx"><b>En línea con API oficial</b><small>Envío directo con consentimiento previo y clave guardada de forma segura</small></span>${pend('Fase 05')}</div>
+      <div class="set-row"><span class="ic" style="background:#64748B">${ic('cpu')}</span><span class="tx"><b>IA local</b><small>Modelo dentro de tu computadora, sin internet</small></span>${pend('v0.4')}</div>
+    </div></div>`;
+};
+async function aiContext(q) {
+  const lines = ['Consulta técnica (preparada con HeavyDiag AI)', ''];
+  const sid = $('#aiSess') ? $('#aiSess').value : '';
+  const s = sid ? await call('getSession', sid) : null;
+  if (s && $('#cx1').checked) lines.push(`Máquina: ${modelLabel(s.model_id)} (${(model(s.model_id) || {}).equipment_type || ''}). Serie: sin verificar.`);
+  if (s && $('#cx2').checked) {
+    lines.push(`Caso: ${s.title}.`);
+    s.notes.filter(n => n.author === 'tecnico').forEach(n => lines.push(`Observación: ${n.body}`));
+    if (s.codes.length) lines.push('Códigos leídos: ' + s.codes.map(c => c.code_text).join(', '));
+  }
+  if (s && $('#cx3').checked) lines.push(s.measurements.length ? 'Mediciones: ' + s.measurements.map(x => `${s.steps.find(st => st.id === x.step_id)?.title || x.quantity}: ${x.value} ${x.unit}`).join('; ') : 'Mediciones: ninguna registrada.');
+  lines.push('', 'Pregunta: ' + q, '', 'Cita fuentes verificables y marca como incierto lo que no puedas respaldar. No inventes valores técnicos.');
+  return lines.join('\n');
+}
+
+/* ═════════════ Historial ═════════════ */
+VIEWS.historial = () => {
+  const f = S.histFilter;
+  const list = D.sessions.filter(s => f === 'todos' || s.status === f);
+  return `
+  <div class="ph"><div><h1>Historial</h1><p>Todos los casos de diagnóstico. Retoma uno donde lo dejaste.</p></div><span class="sp"></span>
+    <div class="acts"><button class="btn primary" data-act="newDiag">${ic('plus')}Nuevo diagnóstico</button></div></div>
+  <div class="chips" style="margin-bottom:14px">${[['todos', 'Todos'], ['abierto', 'Abiertos'], ['no_resuelto', 'No resueltos'], ['verificado', 'Verificados'], ['cerrado', 'Cerrados']].map(([k, t]) =>
+    `<button class="fchip" data-act="hist" data-k="${k}" aria-pressed="${f === k}">${t} · ${k === 'todos' ? D.sessions.length : D.sessions.filter(s => s.status === k).length}</button>`).join('')}</div>
+  <div class="card">${list.length ? `<table class="stack"><thead><tr><th>Caso</th><th>Máquina</th><th>Modo</th><th>Estado</th><th>Técnico</th><th>Actualizado</th></tr></thead><tbody>
+    ${list.map(s => `<tr class="click" data-act="openSession" data-id="${s.id}"><td><b>${esc(s.title)}</b></td><td>${esc(s.machine_alias)} <span class="faint">· ${modelLabel(s.model_id)}</span></td><td>${MODE_L[s.mode]}</td><td>${tag(s.status)}</td><td>${esc(s.technician || '—')}</td><td class="nowrap faint">${fmtWhen(s.updated_at)}</td></tr>`).join('')}
+  </tbody></table>` : empty('history', D.sessions.length ? 'Sin casos en este filtro' : 'Aún no hay casos', D.sessions.length ? 'Cambia el filtro.' : 'Los diagnósticos que inicies aparecerán aquí.')}</div>`;
+};
+
+/* ═════════════ Informes ═════════════ */
+function reportHtml(s, standalone) {
+  const m = machine(s.machine_id) || {};
+  const done = s.status === 'verificado';
+  const steps = s.measurements.map(x => { const st = s.steps.find(z => z.id === x.step_id) || {}; return `<tr><td>${esc(st.title || x.quantity)}</td><td>${fmtNum(x.value)} ${esc(x.unit)}</td><td><span class="st ok">Realizada</span></td></tr>`; }).join('');
+  const body = `
+    <div class="ph2"><div><div style="display:flex;align-items:center;gap:8px;font-weight:700">${logo.replace('class="logo"', 'width="20" height="20"')}HeavyDiag AI</div><h1 style="margin-top:12px">${esc(s.title)}</h1><span style="color:#7a838d">Informe de diagnóstico · ${fmtWhen(s.updated_at)}</span></div>
+      <span class="st ${done ? 'ok' : 'pd'}" style="font-size:12px;padding:3px 10px">${done ? 'Verificado por técnico' : STATUS[s.status][1]}</span></div>
+    <div class="kv"><div><small>Máquina</small><b>${esc(m.alias || s.machine_alias)}</b></div><div><small>Modelo</small><b>${modelLabel(s.model_id)}</b></div><div><small>PIN / serie</small><b>${esc(m.pin || '—')}</b></div>
+      <div><small>Horómetro</small><b>${m.hour_meter != null ? fmtNum(m.hour_meter) + ' h' : '—'}</b></div><div><small>Modo</small><b>${MODE_L[s.mode]}</b></div><div><small>Técnico</small><b>${esc(s.technician || '—')}</b></div></div>
+    <h4>Observaciones</h4>
+    ${s.notes.length ? `<ul style="margin:0;padding-left:18px">${s.notes.map(n => `<li>${n.author === 'externo' ? '<i>[Respuesta externa no verificada]</i> ' : ''}${esc(n.body)}</li>`).join('')}</ul>` : '<p style="margin:0;color:#7a838d">Sin observaciones.</p>'}
+    <h4>Códigos leídos</h4>
+    ${s.codes.length ? `<p style="margin:0">${s.codes.map(c => `${esc(c.code_text)}${c.fault_code_id ? '' : ' (sin evidencia documental)'}`).join(', ')}</p>` : '<p style="margin:0;color:#7a838d">Ninguno.</p>'}
+    <h4>Pruebas y mediciones</h4>
+    ${steps ? `<table><thead><tr><th>Prueba</th><th>Resultado</th><th>Estado</th></tr></thead><tbody>${steps}</tbody></table>
+      <p style="margin:6px 0 0;color:#7a838d;font-size:11.5px">Ningún valor esperado se muestra porque no hay evidencia documental indexada para esta serie.</p>` : '<p style="margin:0;color:#7a838d">Sin mediciones registradas.</p>'}
+    <h4>Conclusión</h4>
+    <p style="margin:0">${s.conclusion ? esc(s.conclusion) : 'Sin conclusión. Ninguna hipótesis constituye un diagnóstico confirmado.'}</p>
+    ${s.verified_by ? `<p style="margin:4px 0 0;color:#7a838d">Verificado por ${esc(s.verified_by)} · ${fmtWhen(s.verified_at)}</p>` : ''}
+    <div class="foot">Generado con HeavyDiag AI v${esc(D.version)} · Las especificaciones deben verificarse contra el manual aplicable a la serie de la máquina.</div>`;
+  if (!standalone) return body;
+  const css = [...document.styleSheets].flatMap(sh => { try { return [...sh.cssRules].map(r => r.cssText).filter(t => t.startsWith('.paper')); } catch { return []; } }).join('\n');
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(s.title)}</title><style>
+    body{margin:0;font:13px/1.55 "Segoe UI",system-ui,sans-serif;color:#1d232a;background:#fff}*{box-sizing:border-box}
+    table{width:100%;border-collapse:collapse}th{text-align:left;font-weight:600;padding:8px 10px;border-bottom:1px solid #e3e5e8}td{padding:8px 10px;border-bottom:1px solid #eceef0}
+    ${css} .paper{box-shadow:none;max-width:none;padding:0;border-radius:0}</style></head><body><article class="paper">${body}</article></body></html>`;
+}
+VIEWS.informes = () => {
+  const s = S.reportDetail;
+  if (!s) return `<div class="ph"><div><h1>Informes</h1><p>Informe de cada caso: lo realizado, lo pendiente y la conclusión.</p></div></div>
+    <div class="card">${empty('report', 'Aún no hay casos', 'Cuando registres un diagnóstico podrás generar su informe en PDF.')}</div>`;
+  return `
+  <div class="ph"><div><h1>Informes</h1><p>Informe de cada caso: lo realizado, lo pendiente y la conclusión.</p></div><span class="sp"></span>
+    <div class="acts"><button class="btn" data-act="copyReport">${ic('copy')}Copiar texto</button>${hd.runtime === 'escritorio' ? `<button class="btn primary" data-act="exportPdf">${ic('backup')}Exportar PDF</button>` : ''}</div></div>
+  <div class="split" style="grid-template-columns:260px minmax(0,1fr)">
+    <aside class="pane card list">${D.sessions.map(x => `<button class="li" data-act="pickReport" data-id="${x.id}" style="${x.id === s.id ? 'background:var(--accent-soft)' : ''}"><span class="tx"><b>${esc(x.title)}</b><small>${esc(x.machine_alias)} · ${fmtWhen(x.updated_at)}</small></span></button>`).join('')}</aside>
+    <article class="paper" id="paper-report">${reportHtml(s)}</article>
+  </div>`;
+};
+
+/* ═════════════ Configuración ═════════════ */
+VIEWS.configuracion = () => {
+  const st = D.settings;
+  const sw = (k, label, sub, color, icon) => `<div class="set-row"><span class="ic" style="background:${color}">${ic(icon)}</span><span class="tx"><b>${label}</b><small>${sub}</small></span>
+    <button class="sw" role="switch" aria-checked="${!!st[k]}" data-act="toggle" data-k="${k}" aria-label="${label}"></button></div>`;
+  const row = (label, sub, color, icon, right) => `<div class="set-row"><span class="ic" style="background:${color}">${ic(icon)}</span><span class="tx"><b>${label}</b><small>${sub}</small></span>${right}</div>`;
+  const desk = hd.runtime === 'escritorio';
+  return `
+  <div style="max-width:780px;margin:0 auto">
+  <div class="ph"><div><h1>Configuración</h1><p>Técnico, biblioteca, base de datos, respaldos e inteligencia artificial.</p></div></div>
+  <div class="set-g"><h3>Técnico</h3><div class="card">
+    ${row('Nombre del técnico', 'Se registra en mediciones, verificaciones e informes', '#0EA5E9', 'user', `<div class="inline-input"><input class="inp" id="techName" maxlength="60" placeholder="Tu nombre" value="${esc(st.technician || '')}"><button class="btn sm" data-act="saveTech">Guardar</button></div>`)}
+  </div></div>
+  <div class="set-g"><h3>Biblioteca y datos</h3><div class="card">
+    ${row('Carpeta de la biblioteca', `<span class="path">${esc(D.paths.libraryPath)}</span>`, '#3B82F6', 'folder', `<div class="chips">${desk ? `<button class="btn sm ghost" data-act="openDir" data-k="library">Abrir</button><button class="btn sm" data-act="chooseLibrary">Cambiar…</button>` : ''}</div>`)}
+    ${row('Base de datos', `<span class="path">${esc(D.paths.dbFile)}</span>${fmtSize(D.dbSize)} · esquema v${D.schemaVersion}`, '#6366F1', 'db', `<button class="btn sm" data-act="integrity">Comprobar</button>`)}
+    ${sw('ocr', 'OCR para escaneos', 'Reconocer texto en imágenes y PDF escaneados (se activa en la fase 03)', '#14B8A6', 'doc')}
+  </div></div>
+  <div class="set-g"><h3>Respaldo</h3><div class="card">
+    ${sw('backupAuto', 'Respaldo automático diario', 'Al abrir la app, si el último tiene más de 24 h', '#22A06B', 'backup')}
+    ${row('Carpeta de respaldos', `<span class="path">${esc(D.paths.backupDir)}</span>`, '#22A06B', 'folder', desk ? `<div class="chips"><button class="btn sm ghost" data-act="openDir" data-k="backup">Abrir</button><button class="btn sm" data-act="chooseBackupDir">Cambiar…</button></div>` : '')}
+    ${row('Último respaldo', D.lastBackup ? `${fmtWhen(D.lastBackup.created_at)} · ${fmtSize(D.lastBackup.size_bytes)} · ${D.lastBackup.files_count} originales verificados` : 'Ninguno todavía', '#22A06B', 'checkc', `<button class="btn sm primary" data-act="backupNow">Respaldar ahora</button>`)}
+    ${row('Restaurar', 'Verifica cada archivo antes de restaurar y guarda una copia de la base actual', '#64748B', 'history', desk ? `<button class="btn sm" data-act="restore">Elegir respaldo…</button>` : pend('Solo en escritorio'))}
+  </div></div>
+  <div class="set-g"><h3>Inteligencia artificial</h3><div class="card">
+    ${row('Modo del asistente', 'Desactivado o manual (copiar y pegar con ChatGPT)', '#A855F7', 'sparkle', `<select class="inp" style="width:170px" id="aiSel"><option value="none" ${st.aiMode !== 'manual' ? 'selected' : ''}>Desactivado</option><option value="manual" ${st.aiMode === 'manual' ? 'selected' : ''}>Manual</option></select>`)}
+    ${sw('consent', 'Pedir consentimiento antes de enviar', 'Muestra exactamente qué texto saldrá de esta computadora', '#F59E0B', 'shield')}
+    ${row('En línea con API y clave segura', 'Clave en el Administrador de credenciales de Windows', '#64748B', 'key', pend('Fase 05'))}
+  </div></div>
+  <div class="set-g"><h3>Apariencia</h3><div class="card">
+    ${row('Tema', 'Oscuro industrial o claro', '#334155', st.theme === 'light' ? 'sun' : 'moon', `<div class="seg"><button data-act="theme" data-k="dark" aria-pressed="${st.theme !== 'light'}">Oscuro</button><button data-act="theme" data-k="light" aria-pressed="${st.theme === 'light'}">Claro</button></div>`)}
+  </div></div>
+  <div class="set-g"><h3>Acerca de</h3><div class="card">
+    ${row('HeavyDiag AI', `Versión ${esc(D.version)} · Fase 02 · ${desk ? 'Windows x64' : 'modo navegador (desarrollo)'}`, '#F2BD2B', 'info', '')}
+    ${row('Carpeta de datos', `<span class="path">${esc(D.paths.dataDir)}</span>`, '#64748B', 'folder', desk ? `<button class="btn sm ghost" data-act="openDir" data-k="data">Abrir</button>` : '')}
+  </div></div>
+  </div>`;
+};
+AFTER.configuracion = () => {
+  $('#aiSel').addEventListener('change', e => setSetting('aiMode', e.target.value, 'Modo del asistente actualizado'));
+  $('#techName').addEventListener('keydown', e => { if (e.key === 'Enter') ACT.saveTech(); });
+};
+async function setSetting(k, v, msg) { await run(() => call('setSetting', k, v), msg); await refresh(); }
+
+/* ═════════════ Búsqueda universal ═════════════ */
+let palSel = 0, palItems = [];
+function paletteItems(q) {
+  q = q.trim().toLowerCase();
+  const m = t => !q || String(t).toLowerCase().includes(q);
+  const out = [];
+  ALLNAV.filter(([, t]) => m(t)).forEach(([k, t, i]) => out.push({ g: 'Ir a', icon: i, t, s: 'Módulo', run: () => go(k) }));
+  D.machines.filter(x => m(`${x.alias} ${x.model_name} ${x.pin || ''} ${x.site || ''}`)).forEach(x => out.push({ g: 'Máquinas', icon: 'excavator', t: x.alias, s: `${modelLabel(x.model_id)}${x.pin ? ' · ' + x.pin : ''}`, run: () => { S.modelSel = x.model_id; S.modelOpenMobile = true; S.modelTab = 'maquinas'; go('maquinaria'); } }));
+  D.models.filter(x => q && m(`${x.manufacturer} ${x.name}`)).forEach(x => out.push({ g: 'Modelos', icon: 'excavator', t: modelLabel(x.id), s: x.equipment_type, run: () => { S.modelSel = x.id; S.modelOpenMobile = true; S.modelTab = 'resumen'; go('maquinaria'); } }));
+  D.documents.filter(d => q && m(`${d.title} ${d.original_name} ${d.kind_label}`)).slice(0, 6).forEach(d => out.push({ g: 'Documentos', icon: 'doc', t: d.title, s: `${d.kind_label} · ${d.original_name}`, run: () => { S.libQuery = q; S.libNode = 'todo'; go('biblioteca'); } }));
+  D.sessions.filter(s => m(`${s.title} ${s.machine_alias}`)).slice(0, 6).forEach(s => out.push({ g: 'Casos', icon: 'pulse', t: s.title, s: `${s.machine_alias} · ${STATUS[s.status][1]}`, run: () => openSession(s.id) }));
+  if (q && !out.length) out.push({ g: 'Sin resultados', icon: 'info', t: `Nada coincide con “${q}”`, s: 'Prueba con una máquina, un documento o un caso', run: () => {} });
+  return out;
+}
+const hlp = (t, q) => { const s = esc(t); q = q.trim(); if (!q) return s; const i = String(t).toLowerCase().indexOf(q.toLowerCase()); return i < 0 ? s : esc(t.slice(0, i)) + '<mark>' + esc(t.slice(i, i + q.length)) + '</mark>' + esc(t.slice(i + q.length)); };
+function drawPalette() {
+  const q = $('#palIn').value;
+  palItems = paletteItems(q); palSel = Math.max(0, Math.min(palSel, palItems.length - 1));
+  let g = '';
+  $('#palRes').innerHTML = palItems.map((it, i) => (it.g !== g ? `<div class="pg">${esc(g = it.g)}</div>` : '') +
+    `<button class="po" data-i="${i}" aria-selected="${i === palSel}"><span class="ic">${ic(it.icon)}</span><span class="tx"><b>${hlp(it.t, q)}</b><small>${esc(it.s)}</small></span></button>`).join('');
+  const sel = $('#palRes [aria-selected=true]'); sel && sel.scrollIntoView({ block: 'nearest' });
+}
+function openPalette(q = '') {
+  closeSheet(true);
+  $('#scrim').hidden = false; $('#palette').hidden = false;
+  requestAnimationFrame(() => { $('#scrim').classList.add('on'); $('#palette').classList.add('on'); });
+  const inp = $('#palIn'); inp.value = q; palSel = 0; drawPalette(); setTimeout(() => inp.focus(), 30);
+}
+function closePalette() {
+  const p = $('#palette'); if (p.hidden) return;
+  p.classList.remove('on'); $('#scrim').classList.remove('on');
+  setTimeout(() => { p.hidden = true; if ($('#sheet').hidden) $('#scrim').hidden = true; }, 220);
+}
+
+/* ═════════════ Hojas (modal en escritorio, deslizable en celular) ═════════════ */
+let sheetStop = null, sheetSubmit = null;
+function openSheet(title, body, foot = '', onSubmit = null) {
+  closePalette();
+  sheetSubmit = onSubmit;
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="grab" id="grab"></div><div class="sh" id="sheetHead"><h2>${title}</h2><button class="btn sm icon ghost" data-act="closeSheet" aria-label="Cerrar">${ic('x')}</button></div><form class="sb" id="sheetForm" novalidate>${body}<div id="sheetErr"></div><button type="submit" hidden></button></form>${foot ? `<div class="sf">${foot}</div>` : ''}`;
+  sh.hidden = false; $('#scrim').hidden = false;
+  $('#sheetForm').addEventListener('submit', e => { e.preventDefault(); submitSheet(); });
+  if (isMobile() && !reduce) {
+    const h = sh.offsetHeight; sh.style.transform = `translateY(${h}px)`; sh.classList.add('on');
+    requestAnimationFrame(() => $('#scrim').classList.add('on'));
+    sheetStop && sheetStop();
+    sheetStop = spring(h, 0, 0, y => sh.style.transform = `translateY(${y}px)`, null, { response: .38 });
+    bindSheetDrag(sh);
+  } else {
+    sh.style.transform = '';
+    requestAnimationFrame(() => { sh.classList.add('on'); $('#scrim').classList.add('on'); });
+  }
+  setTimeout(() => { const f = sh.querySelector('input:not([type=checkbox]),select,textarea'); f && f.focus(); }, 60);
+}
+async function submitSheet() {
+  if (!sheetSubmit) return;
+  const btn = $('#sheet [data-act=submitSheet]'); if (btn) btn.disabled = true;
+  try { await sheetSubmit(new FormData($('#sheetForm'))); }
+  catch (e) { $('#sheetErr').innerHTML = `<div class="ferr" style="margin-top:12px">${ic('alert')}<span>${esc(e.message)}</span></div>`; }
+  finally { if (btn) btn.disabled = false; }
+}
+function closeSheet(instant, v0 = 0) {
+  const sh = $('#sheet'); if (sh.hidden) return;
+  sheetSubmit = null;
+  $('#scrim').classList.remove('on');
+  const done = () => { sh.hidden = true; sh.classList.remove('on'); sh.style.transform = ''; if ($('#palette').hidden) $('#scrim').hidden = true; };
+  if (instant) return done();
+  if (isMobile() && !reduce) {
+    const cur = new DOMMatrix(getComputedStyle(sh).transform).m42;
+    sheetStop && sheetStop();
+    sheetStop = spring(cur, sh.offsetHeight + 20, v0, y => sh.style.transform = `translateY(${y}px)`, done, { response: .3 });
+  } else { sh.classList.remove('on'); setTimeout(done, 220); }
+}
+function bindSheetDrag(sh) {
+  let st = null;
+  const down = e => { if (e.target.closest('button')) return; e.currentTarget.setPointerCapture(e.pointerId); sheetStop && sheetStop();
+    st = { y0: e.clientY, base: new DOMMatrix(getComputedStyle(sh).transform).m42, hist: [[e.clientY, e.timeStamp]] }; };
+  const move = e => { if (!st) return; let y = st.base + e.clientY - st.y0;
+    if (y < 0) y = -(Math.abs(y) * sh.offsetHeight * .55) / (sh.offsetHeight + .55 * Math.abs(y));
+    sh.style.transform = `translateY(${y}px)`; st.hist.push([e.clientY, e.timeStamp]); if (st.hist.length > 5) st.hist.shift(); };
+  const up = () => { if (!st) return; const h = st.hist, a = h[0], b = h[h.length - 1];
+    const v = b[1] > a[1] ? (b[0] - a[0]) / (b[1] - a[1]) * 1000 : 0;
+    const cur = new DOMMatrix(getComputedStyle(sh).transform).m42; st = null;
+    if (cur + project(v) > sh.offsetHeight * .45) closeSheet(false, v);
+    else sheetStop = spring(cur, 0, v, y => sh.style.transform = `translateY(${y}px)`, null, { response: .35, damping: .85 }); };
+  [$('#grab'), $('#sheetHead')].forEach(z => { z.addEventListener('pointerdown', down); z.addEventListener('pointermove', move); z.addEventListener('pointerup', up); z.addEventListener('pointercancel', up); });
+}
+const sheetFoot = (label, icon = 'check') => `<button class="btn" data-act="closeSheet">Cancelar</button><button class="btn primary" data-act="submitSheet">${ic(icon)}${label}</button>`;
+
+/* ═════════════ Formularios ═════════════ */
+function machineForm(id, presetModel) {
+  const x = id ? machine(id) : null;
+  const mid = x ? x.model_id : (presetModel || S.modelSel || (D.models[0] || {}).id);
+  const variants = mo => (model(mo) || { variants: [] }).variants;
+  openSheet(x ? 'Editar máquina' : 'Agregar máquina', `
+    <div class="form">
+      <label>Modelo<select class="inp" name="modelId" id="fModel">${D.models.map(m => `<option value="${m.id}" ${m.id === mid ? 'selected' : ''}>${modelLabel(m.id)} · ${esc(m.equipment_type)}</option>`).join('')}</select></label>
+      <label>Variante <span class="hint">opcional</span><select class="inp" name="variantId" id="fVariant"><option value="">Sin especificar</option>${variants(mid).map(v => `<option value="${v.id}" ${x && x.variant_id === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
+      <label>Nombre o número interno<input class="inp" name="alias" maxlength="80" required placeholder="Ej. Excavadora 12" value="${esc(x ? x.alias : '')}"></label>
+      <div class="row2">
+        <label>PIN / número de serie <span class="hint">tal como aparece en la placa</span><input class="inp" name="pin" maxlength="40" value="${esc(x ? x.pin || '' : '')}" style="font-family:var(--mono)"></label>
+        <label>Horómetro (h)<input class="inp" name="hourMeter" inputmode="decimal" value="${x && x.hour_meter != null ? esc(x.hour_meter) : ''}"></label>
+      </div>
+      <label>Ubicación<input class="inp" name="site" maxlength="80" placeholder="Obra, taller…" value="${esc(x ? x.site || '' : '')}"></label>
+      <label>Notas <span class="hint">opcional</span><textarea class="inp" name="notes" maxlength="500" style="min-height:64px">${esc(x ? x.notes || '' : '')}</textarea></label>
+    </div>`, sheetFoot(x ? 'Guardar cambios' : 'Agregar máquina'), async fd => {
+    const data = Object.fromEntries(fd); if (x) data.id = x.id;
+    const newId = await call('saveMachine', data);
+    closeSheet(); toast(x ? 'Máquina actualizada' : 'Máquina agregada');
+    if (!x && !D.machines.length) await call('setSetting', 'activeMachine', newId);
+    await refresh();
+  });
+  $('#fModel').addEventListener('change', e => { $('#fVariant').innerHTML = '<option value="">Sin especificar</option>' + variants(e.target.value).map(v => `<option value="${v.id}">${esc(v.name)}</option>`).join(''); });
+}
+function modelForm() {
+  openSheet('Agregar modelo', `
+    <div class="form">
+      <label>Fabricante<select class="inp" name="manufacturerId" id="fMfr">${D.manufacturers.map(f => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}<option value="">Otro…</option></select></label>
+      <label id="fMfrNew" hidden>Nombre del fabricante<input class="inp" name="manufacturerName" maxlength="80"></label>
+      <label>Modelo<input class="inp" name="name" maxlength="60" required placeholder="Ej. 336D"></label>
+      <label>Tipo de equipo<select class="inp" name="type">${['Excavadora hidráulica', 'Cargador frontal', 'Tractor de cadenas', 'Motoniveladora', 'Retroexcavadora', 'Camión articulado', 'Otro'].map(t => `<option>${t}</option>`).join('')}</select></label>
+      <div class="noev">${ic('info')}<span>Las variantes y rangos de serie se agregan después, y los rangos solo con una fuente documental.</span></div>
+    </div>`, sheetFoot('Agregar modelo'), async fd => {
+    const id = await call('addModel', Object.fromEntries(fd));
+    closeSheet(); toast('Modelo agregado'); S.modelSel = id; await refresh();
+  });
+  $('#fMfr').addEventListener('change', e => { $('#fMfrNew').hidden = !!e.target.value; });
+}
+function classifyForm(id) {
+  const d = doc(id);
+  const cand = d.candidates.find(c => c.field === 'modelo');
+  const kindCand = d.candidates.find(c => c.field === 'tipo');
+  const selModels = d.models.length ? d.models : cand ? cand.value.split(',') : [];
+  const kind = d.doc_kind !== 'sin_clasificar' ? d.doc_kind : kindCand ? kindCand.value : 'sin_clasificar';
+  openSheet('Clasificar documento', `
+    <p class="muted mono" style="margin-top:0;font-size:12px">${esc(d.original_name)}</p>
+    <div class="form">
+      <label>Título<input class="inp" name="title" maxlength="160" value="${esc(d.title)}"></label>
+      <label>Tipo de documento<select class="inp" name="kind">${Object.entries(D.kinds).map(([k, t]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+      <label>Modelos a los que aplica <span class="hint">marca varios si es multimodelo; ninguno si no se sabe</span>
+        <div class="checks">${D.models.map(m => `<label class="check"><input type="checkbox" name="models" value="${m.id}" ${selModels.includes(m.id) ? 'checked' : ''}> ${modelLabel(m.id)}</label>`).join('')}</div></label>
+      <div class="row2">
+        <label>Idioma<select class="inp" name="language"><option value="">Desconocido</option>${[['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués']].map(([k, t]) => `<option value="${k}" ${d.language === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label>Revisión <span class="hint">como la indica el documento</span><input class="inp" name="revisionLabel" maxlength="20" value="${esc(d.revision_label || '')}"></label>
+      </div>
+      <label>Número de publicación <span class="hint">opcional</span><input class="inp" name="publicationNo" maxlength="40" value="${esc(d.publication_no || '')}"></label>
+      <label>Evidencia<select class="inp" name="evidence"><option value="texto_portada">Texto de la portada o primera página</option><option value="tabla_aplicabilidad">Tabla de aplicabilidad del documento</option><option value="criterio_tecnico">Criterio del técnico</option></select></label>
+      <div class="noev">${ic('info')}<span>El archivo original no se modifica. Se guarda la corrección, quién la hizo y cuándo.</span></div>
+    </div>`, sheetFoot('Guardar clasificación'), async fd => {
+    await call('classifyDocument', id, { title: fd.get('title'), kind: fd.get('kind'), language: fd.get('language'), revisionLabel: fd.get('revisionLabel'),
+      publicationNo: fd.get('publicationNo'), evidence: fd.get('evidence'), modelIds: fd.getAll('models') });
+    closeSheet(); toast('Clasificación guardada'); await refresh();
+  });
+}
+async function docInfo(id) {
+  const d = doc(id);
+  const [revs, hist] = await Promise.all([call('documentRevisions', id), call('documentHistory', id)]);
+  openSheet(esc(d.title), `
+    <div style="display:flex;gap:14px;align-items:center;margin-bottom:14px">${docIcon(d)}<div class="chips">${tag(d.classification)}${d.models.map(m => `<span class="tag">${modelLabel(m)}</span>`).join('')}</div></div>
+    <dl class="kvl">
+      <dt>Tipo</dt><dd>${esc(d.kind_label)}</dd>
+      <dt>Archivo original</dt><dd class="mono" style="font-size:12px">${esc(d.original_name)}</dd>
+      <dt>Tamaño</dt><dd>${fmtSize(d.size_bytes)}${d.page_count ? ` · ${d.page_count} páginas (aprox.)` : ''}</dd>
+      <dt>SHA-256</dt><dd class="mono" style="font-size:11.5px">${esc(d.sha256)}</dd>
+      <dt>Importado</dt><dd>${fmtWhen(d.imported_at)}</dd>
+      <dt>Revisiones</dt><dd>${revs.length} archivo${revs.length === 1 ? '' : 's'}</dd>
+    </dl>
+    <div class="lbl-s" style="margin-top:18px">Historial de cambios</div>
+    ${hist.length ? hist.map(h => `<p style="margin:0 0 6px;font-size:12.5px"><b>${fmtWhen(h.at)}</b> · ${esc(h.actor)} · ${esc((ACTIVITY[h.action] || [, , () => h.action])[2]({ ...h, after: h.after_json ? JSON.parse(h.after_json) : null }))}</p>`).join('') : '<p class="faint">Sin cambios.</p>'}`,
+    `<button class="btn" data-act="openDoc" data-id="${d.id}">${ic('ext')}Abrir original</button><button class="btn primary" data-act="closeSheet">Listo</button>`);
+}
+
+/* ═════════════ Acciones ═════════════ */
+async function openSession(id) { closeSheet(true); S.session = id; S.diagTab = 'steps'; S.safetyOk = false; await go('diagnostico'); }
+const ACT = {
+  palette: () => openPalette(),
+  closeSheet: () => closeSheet(),
+  submitSheet: () => submitSheet(),
+  collapse: () => { S.collapsed = !S.collapsed; local.set('collapsed', S.collapsed); shell(); },
+  more: () => openSheet('Más', `<div class="card list">${ALLNAV.filter(([k]) => !TABS.some(t => t[0] === k)).map(([k, t, i]) =>
+    `<button type="button" class="li" data-go="${k}"><span class="ic">${ic(i)}</span><span class="tx"><b>${t}</b></span>${ic('chev')}</button>`).join('')}</div>`),
+  pickMachine: () => openSheet('Máquina activa', `<p class="muted" style="margin-top:0">Se conserva al cambiar de módulo y se propone en los diagnósticos nuevos.</p><div class="card list">${D.machines.map(x => `
+      <button type="button" class="li" data-act="setMachine" data-id="${x.id}"><span class="tx"><b>${esc(x.alias)}</b><small>${modelLabel(x.model_id)}${x.pin ? ' · ' + esc(x.pin) : ''}${x.site ? ' · ' + esc(x.site) : ''}</small></span>${x.id === D.settings.activeMachine ? ic('check') : ''}</button>`).join('')}</div>`,
+    `<button class="btn" data-act="machineForm">${ic('plus')}Agregar máquina</button>`),
+  setMachine: async b => { await call('setSetting', 'activeMachine', b.dataset.id); closeSheet(); await refresh(); toast('Máquina activa: ' + machine(b.dataset.id).alias); },
+  machineForm: b => { closeSheet(true); if (!D.models.length) return toast('Primero agrega un modelo', 'warn'); machineForm(b.dataset.id, b.dataset.model); },
+  modelForm: () => modelForm(),
+  variantForm: b => openSheet('Agregar variante', `<div class="form"><label>Nombre de la variante<input class="inp" name="name" maxlength="60" placeholder="Ej. L (tren de rodaje largo)"></label>
+      <div class="noev">${ic('info')}<span>El rango de serie queda “sin verificar” hasta asociarlo a un documento.</span></div></div>`, sheetFoot('Agregar'),
+    async fd => { await call('addVariant', b.dataset.id, fd.get('name')); closeSheet(); toast('Variante agregada'); await refresh(); }),
+  techForm: () => openSheet('Tu nombre', `<div class="form"><label>Nombre del técnico<input class="inp" name="t" maxlength="60" value="${esc(D.settings.technician || '')}"></label></div>`, sheetFoot('Guardar'),
+    async fd => { await call('setSetting', 'technician', fd.get('t')); closeSheet(); toast('Nombre guardado'); await refresh(); }),
+  saveTech: () => setSetting('technician', $('#techName').value, 'Nombre guardado'),
+  newDiag: () => {
+    if (!D.machines.length) return openSheet('Primero, una máquina', `<p class="muted" style="margin-top:0">Cada diagnóstico se guarda en el historial de una máquina.</p>`, `<button class="btn primary" data-act="machineForm">${ic('plus')}Agregar máquina</button>`);
+    openSheet('Nuevo diagnóstico', `
+      <div class="form">
+        <label>Máquina<select class="inp" name="machineId">${D.machines.map(x => `<option value="${x.id}" ${x.id === D.settings.activeMachine ? 'selected' : ''}>${esc(x.alias)} · ${modelLabel(x.model_id)}</option>`).join('')}</select></label>
+        <label>¿Cómo empiezas?<select class="inp" name="mode"><option value="sintoma">Por un síntoma</option><option value="codigo">Por un código</option><option value="combinado">Síntoma y código</option></select></label>
+        <label>Describe lo que pasa<textarea class="inp" name="description" maxlength="2000" required placeholder="Ej. El monitor no enciende al girar la llave; el motor arranca normal."></textarea></label>
+        <label>Título <span class="hint">opcional; si lo dejas vacío se toma de la descripción</span><input class="inp" name="title" maxlength="90"></label>
+      </div>`, sheetFoot('Comenzar', 'pulse'), async fd => {
+      const id = await call('createSession', Object.fromEntries(fd));
+      closeSheet(); D = await call('snapshot'); toast('Caso creado'); await openSession(id);
+    });
+  },
+  openSession: b => openSession(b.dataset.id),
+  openModel: b => { S.modelSel = b.dataset.id; S.modelOpenMobile = true; S.modelTab = 'resumen'; go('maquinaria'); },
+  selModel: b => { S.modelSel = b.dataset.id; S.modelOpenMobile = true; S.modelTab = 'resumen'; render(); },
+  backModels: () => { S.modelOpenMobile = false; render(); },
+  modelTab: b => { S.modelTab = b.dataset.k; render(); },
+  mMfr: b => { S.mMfr = b.dataset.k; render(); },
+  libNode: b => { S.libNode = b.dataset.node; if (S.view !== 'biblioteca') { S.libQuery = ''; go('biblioteca'); } else render(); },
+  openDoc: async b => {
+    if (hd.runtime !== 'escritorio') return toast('Abrir el original funciona en la app de escritorio', 'warn');
+    await run(() => hd.openDocument(b.dataset.id));
+  },
+  classify: b => classifyForm(b.dataset.id),
+  docInfo: b => docInfo(b.dataset.id),
+  acceptCand: async b => { await run(() => call('acceptCandidate', b.dataset.id), 'Modelo confirmado'); await refresh(); },
+  pickFiles: async () => { const p = await run(() => hd.pickFiles()); if (p && p.length) startImport(p.map(path => ({ path })), 'archivos'); },
+  pickFolder: async () => {
+    const p = await run(() => hd.pickFolderFiles());
+    if (p && p.length) startImport(p.map(path => ({ path })), 'carpeta');
+    else if (p) toast('La carpeta no tiene archivos compatibles', 'warn');
+  },
+  cancelImports: async () => { for (const j of new Set(D.imports.filter(i => !i.outcome).map(i => i.job_id))) await call('cancelImport', j); toast('Cancelando…', 'warn'); },
+  retry: async b => { await run(() => call('retryImport', b.dataset.id)); await refresh(); },
+  clearQueue: async () => { await call('clearImports'); await refresh(); },
+  diagTab: b => { S.diagTab = b.dataset.k; render(); },
+  composeKind: b => { S.composeKind = b.dataset.k; render(); setTimeout(() => $('#note') && $('#note').focus(), 30); },
+  sendNote: async () => {
+    const n = $('#note'); const v = n.value.trim(); if (!v) return n.focus();
+    if (S.composeKind === 'codigo') { const r = await run(() => call('addCode', S.session, v)); toast(r.documented ? 'Código registrado' : 'Código registrado · sin evidencia documental', r.documented ? 'ok' : 'warn'); }
+    else await run(() => call('addNote', S.session, v), 'Nota agregada');
+    await refresh(); setTimeout(() => { $('#main').scrollTop = 1e6; const t = $('.dcol.c'); if (t) t.scrollTop = 1e6; $('#note') && $('#note').focus(); }, 30);
+  },
+  saveMeasure: async () => {
+    const val = $('#mval').value.trim();
+    if (!val) { $('#mval').focus(); return toast('Escribe el valor medido', 'warn'); }
+    await run(() => call('addMeasurement', S.session, { label: $('#mlabel').value, value: val, unit: $('#munit').value, safetyConfirmed: S.safetyOk }), 'Medición registrada');
+    S.safetyOk = false; await refresh();
+  },
+  statusForm: () => openSheet('Cerrar caso', `
+    <div class="form">
+      <label>Resultado<select class="inp" name="status"><option value="verificado">Causa confirmada en campo (verificado)</option><option value="no_resuelto">No se encontró la causa (no resuelto)</option><option value="cerrado">Cerrar sin conclusión</option></select></label>
+      <label>Conclusión <span class="hint">obligatoria para verificar</span><textarea class="inp" name="conclusion" maxlength="2000" placeholder="Qué se encontró y qué se hizo"></textarea></label>
+      ${D.settings.technician ? '' : `<div class="noev">${ic('info')}<span>Escribe tu nombre en Configuración para que quede como quien verificó.</span></div>`}
+    </div>`, sheetFoot('Guardar'), async fd => { await call('setSessionStatus', S.session, fd.get('status'), fd.get('conclusion')); closeSheet(); toast('Caso actualizado'); await refresh(); }),
+  reopen: async () => { await run(() => call('setSessionStatus', S.session, 'abierto', ''), 'Caso reabierto'); await refresh(); },
+  toReport: () => { S.report = S.session; go('informes'); },
+  pickReport: async b => { S.report = b.dataset.id; await loadReport(); render(); },
+  copyReport: async () => { try { await navigator.clipboard.writeText($('#paper-report').innerText); toast('Texto del informe copiado'); } catch { toast('No se pudo copiar', 'warn'); } },
+  exportPdf: async () => {
+    const s = S.reportDetail; const name = `Informe ${s.title}`.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80);
+    const p = await run(() => hd.exportPdf(reportHtml(s, true), name, s.id)); if (p) { toast('Informe guardado'); await refresh(); }
+  },
+  aiMode: b => setSetting('aiMode', b.dataset.k, b.dataset.k === 'manual' ? 'Modo manual activado' : 'Asistente desactivado'),
+  aiPrepare: async () => {
+    const q = $('#aiq').value.trim(); if (!q) { $('#aiq').focus(); return toast('Escribe tu pregunta', 'warn'); }
+    S.aiSession = $('#aiSess').value; S.aiDraft = await aiContext(q); render();
+  },
+  copyDraft: async () => { try { await navigator.clipboard.writeText(S.aiDraft); toast('Consulta copiada. Pégala en ChatGPT.'); } catch { toast('No se pudo copiar: selecciona el texto', 'warn'); } },
+  savePaste: async () => {
+    const t = $('#paste').value.trim(); if (!t) return toast('Pega primero la respuesta', 'warn');
+    await run(() => call('saveExternalAnswer', S.aiSession || null, S.aiDraft, t), S.aiSession ? 'Respuesta guardada en el caso como “no verificada”' : 'Respuesta registrada');
+    S.aiDraft = ''; await refresh();
+  },
+  hist: b => { S.histFilter = b.dataset.k; render(); },
+  toggle: async b => { const k = b.dataset.k; b.setAttribute('aria-checked', !D.settings[k]); await setSetting(k, !D.settings[k]); },
+  theme: async b => { hd.setTheme(b.dataset.k); await setSetting('theme', b.dataset.k); },
+  integrity: async () => { const r = await run(() => call('integrityCheck')); toast(r.ok ? 'Base de datos íntegra' : `Problemas: ${r.integrity}, ${r.foreignKeyProblems} referencias rotas`, r.ok ? 'ok' : 'warn'); },
+  backupNow: async b => { if (b) b.disabled = true; try { const r = await run(() => call('backupNow')); toast(`Respaldo creado: ${r.files} originales verificados`); await refresh(); } finally { if (b) b.disabled = false; } },
+  chooseLibrary: async () => { const d = await run(() => hd.chooseDir('Carpeta de la biblioteca')); if (d) { await run(() => call('setLibraryPath', d), 'Carpeta de biblioteca cambiada'); await refresh(); } },
+  chooseBackupDir: async () => { const d = await run(() => hd.chooseDir('Carpeta de respaldos')); if (d) { await run(() => call('setBackupDir', d), 'Carpeta de respaldos cambiada'); await refresh(); } },
+  openDir: b => run(() => hd.openDir({ library: D.paths.libraryPath, backup: D.paths.backupDir, data: D.paths.dataDir }[b.dataset.k])),
+  restore: async () => {
+    const dir = await run(() => hd.chooseDir('Elige la carpeta del respaldo (HeavyDiag-respaldo-…)')); if (!dir) return;
+    toast('Verificando el respaldo…', 'warn');
+    const v = await run(() => call('verifyBackup', dir));
+    if (!v.ok) return openSheet('Respaldo no válido', `<div class="ferr">${ic('alert')}<span>${v.problems.map(esc).join('<br>')}</span></div>`, `<button class="btn primary" data-act="closeSheet">Entendido</button>`);
+    const c = v.manifest.counts;
+    openSheet('Restaurar respaldo', `<p class="muted" style="margin-top:0">Respaldo del ${fmtWhen(v.manifest.createdAt)} · verificado (${v.manifest.files.length} originales con huella correcta).</p>
+      <dl class="kvl"><dt>Máquinas</dt><dd>${c.machines}</dd><dt>Documentos</dt><dd>${c.documents}</dd><dt>Casos</dt><dd>${c.diagnostic_sessions}</dd><dt>Mediciones</dt><dd>${c.measurements}</dd></dl>
+      <div class="safety" style="margin-top:14px">${ic('alert')}<div>La base actual se reemplaza por la del respaldo. Antes se guarda una copia de la base actual en la carpeta de datos. Los originales de la biblioteca no se borran.</div></div>`,
+      sheetFoot('Restaurar', 'history'), async () => { const r = await call('restoreBackup', dir); closeSheet(); toast('Respaldo restaurado'); S.session = null; await refresh(); });
+  }
+};
+
+/* ═════════════ Eventos globales ═════════════ */
+document.addEventListener('click', e => {
+  const po = e.target.closest('.po');
+  if (po) { const it = palItems[+po.dataset.i]; closePalette(); it && it.run(); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { e.preventDefault(); closeSheet(true); closePalette(); go(g.dataset.go); return; }
+  const a = e.target.closest('[data-act]');
+  if (a) { e.preventDefault(); const f = ACT[a.dataset.act]; if (f) Promise.resolve(f(a)).catch(err => console.warn(err)); }
+});
+$('#scrim').addEventListener('click', () => { closePalette(); closeSheet(); });
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#palette').hidden ? openPalette() : closePalette(); return; }
+  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); openPalette(); return; }
+  if (e.key === 'Escape') { closePalette(); closeSheet(); return; }
+  if (!$('#palette').hidden) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); palSel = Math.min(palItems.length - 1, palSel + 1); drawPalette(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); palSel = Math.max(0, palSel - 1); drawPalette(); }
+    if (e.key === 'Enter') { e.preventDefault(); const it = palItems[palSel]; closePalette(); it && it.run(); }
+  }
+});
+// Arrastrar archivos sobre cualquier parte de la ventana abre Importar
+document.addEventListener('dragover', e => { if (S.view !== 'importar' && [...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); go('importar'); } });
+document.addEventListener('drop', e => { if (!e.target.closest('#drop')) e.preventDefault(); });
+$('#palIn').addEventListener('input', () => { palSel = 0; drawPalette(); });
+addEventListener('online', () => D && shell()); addEventListener('offline', () => D && shell());
+addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v && v !== S.view && TITLES[v]) go(v); });
+let lastMobile = null;
+new ResizeObserver(() => { if (!D) return; const m = isMobile(); if (m !== lastMobile) { lastMobile = m; render(); } }).observe($('#app'));
+
+(async () => {
+  try {
+    $('#brand').innerHTML = logo + '<span>HeavyDiag AI</span>';
+    D = await call('snapshot');
+    hd.setTheme(D.settings.theme || 'dark');
+    const start = location.hash.slice(1);
+    await go(TITLES[start] ? start : 'inicio');
+    $('#loading').remove();
+  } catch (e) {
+    $('#loading').textContent = 'No se pudo abrir la base de datos: ' + e.message;
+  }
+})();
+}
