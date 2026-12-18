@@ -9,6 +9,14 @@ const { findCodes, codeKeys } = require('./codes');
 const { KINDS } = require('./documents');
 
 const MAX_ROWS = 400;
+const FRAGMENT_CHARS = 900;
+// Palabras vacías (español e inglés) que no sirven para recuperar páginas de un manual.
+const STOP = new Set(('que como cual cuál cuales donde cuando porque para por con sin una uno unos unas los las del'
+  + ' esta este esto estos estas ese esa eso hay tiene tengo puede pueden debo debe deberia hacer revisar revisarias'
+  + ' primero despues mas muy pero entre sobre hasta desde segun the and for with what which when where how does that this from are is').split(' '));
+const fold = t => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** Versión sin acentos ni mayúsculas que conserva la posición de cada carácter del original. */
+const foldKeep = s => Array.from(s, c => (fold(c)[0] ?? c)).join('');
 const tokens = s => String(s).normalize('NFC').split(/[^\p{L}\p{N}_-]+/u).map(t => t.replace(/^-+|-+$/g, '')).filter(t => t && /[\p{L}\p{N}]/u.test(t));
 
 /** Convierte lo que escribe el técnico en una consulta FTS5 segura. "frase exacta" entre comillas; el último término busca por prefijo. */
@@ -105,6 +113,53 @@ function searchRepo(db) {
         }
       }
       return { query: q, fts: match, codeKeys: keys, total: results.length, truncated, results: results.slice(offset, offset + limit) };
+    },
+
+    /**
+     * Recuperación limitada para el asistente (fase 05): como máximo `limit` páginas (3 por defecto), solo revisiones vigentes.
+     * Primero las páginas donde aparece literalmente un código escrito en la pregunta; luego las de mejor puntaje FTS5
+     * con cualquiera de los términos útiles. Cada fragmento es un trozo LITERAL del texto de la página (se puede citar).
+     */
+    fragments(question, { modelId = null, limit = 3 } = {}) {
+      question = String(question || '').slice(0, 2000);
+      limit = Math.max(0, Math.min(3, Number(limit) || 3));
+      const out = [], seen = new Set();
+      const pageRow = db.prepare(`SELECT p.text, p.printed_label, p.text_source, p.ocr_confidence, r.revision_label, d.id AS document_id, d.title, d.publication_no
+        FROM document_pages p JOIN document_revisions r ON r.id = p.revision_id JOIN documents d ON d.id = r.document_id WHERE p.revision_id = ? AND p.page_index = ?`);
+      const add = (revisionId, page, terms) => {
+        const k = `${revisionId}|${page}`;
+        if (out.length >= limit || seen.has(k)) return;
+        seen.add(k);
+        const p = pageRow.get(revisionId, page);
+        if (!p || !String(p.text || '').trim()) return;
+        const text = String(p.text);
+        const folded = foldKeep(text);
+        let at = -1;
+        for (const t of terms) { const i = folded.indexOf(fold(t)); if (i >= 0 && (at < 0 || i < at)) at = i; }
+        let start = Math.max(0, (at < 0 ? 0 : at) - 250);
+        if (start > 0) { const sp = text.indexOf(' ', start); if (sp > 0 && sp - start < 40) start = sp + 1; }
+        let end = Math.min(text.length, start + FRAGMENT_CHARS);
+        if (end < text.length) { const sp = text.lastIndexOf(' ', end); if (sp > start + FRAGMENT_CHARS / 2) end = sp; }
+        out.push({ n: out.length + 1, documentId: p.document_id, title: p.title, publicationNo: p.publication_no, revisionId, revisionLabel: p.revision_label,
+          page, printedLabel: p.printed_label, textSource: p.text_source, ocrConfidence: p.ocr_confidence,
+          text: text.slice(start, end).trim(), cut: { before: start > 0, after: end < text.length } });
+      };
+      // Códigos escritos en la pregunta: formas completas ("CID 168 FMI 3") y abreviadas sueltas ("168-03")
+      const keys = [...new Set([...codeKeys(question), ...question.split(/[\s,;()]+/).filter(t => /^\d{1,6}[-–/]\d{1,2}$/.test(t)).flatMap(codeKeys)])];
+      if (keys.length) for (const c of codeRows({ keys, modelId, includeOld: false, limit: 20 })) add(c.revision_id, c.page_index, [c.code]);
+      const terms = [...new Set(tokens(question).filter(t => t.length >= 3 && !STOP.has(fold(t))))].slice(0, 12);
+      if (terms.length && out.length < limit) {
+        const where = ['chunks_fts MATCH ?', 'd.current_revision_id = r.id'], args = [terms.map(t => `"${t}"`).join(' OR ')];
+        if (modelId) { where.push(`EXISTS (SELECT 1 FROM document_applicability a WHERE a.revision_id = d.current_revision_id AND a.model_id = ? AND a.status <> 'rechazado')`); args.push(modelId); }
+        let rows = [];
+        try {
+          rows = db.prepare(`SELECT p.revision_id, p.page_index, bm25(chunks_fts) AS score FROM chunks_fts JOIN document_chunks c ON c.rowid = chunks_fts.rowid
+            JOIN document_pages p ON p.id = c.page_id JOIN document_revisions r ON r.id = p.revision_id JOIN documents d ON d.id = r.document_id
+            WHERE ${where.join(' AND ')} ORDER BY score LIMIT 30`).all(...args);
+        } catch { rows = []; }
+        for (const r of rows) add(r.revision_id, r.page_index, terms);
+      }
+      return out;
     },
 
     /** Códigos hallados en documentos, agrupados por clave. */
@@ -207,4 +262,4 @@ function searchRepo(db) {
   };
 }
 
-module.exports = { searchRepo, ftsQuery };
+module.exports = { searchRepo, ftsQuery, FRAGMENT_CHARS };

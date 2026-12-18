@@ -9,11 +9,11 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 | 01 | Interfaz y estructura | ✅ Prototipo visual terminado |
 | 02 | Base de datos persistente | ✅ App de escritorio con SQLite real, respaldo y restauración verificados |
 | 03 | Importación inteligente de manuales | ✅ Texto por página, OCR español + inglés, clasificación con evidencia, multimodelo, nuevas revisiones |
-| **04** | **Biblioteca y buscador universal** | ✅ **Búsqueda en el texto con documento, revisión y página; abrir el original en la página; códigos DTC desde los documentos; citas en los casos** (esta entrega) |
-| 05 | Asistente conectado con IA | 🟡 Modo manual real (copiar/pegar, respuesta “no verificada”). Falta: API en línea con clave segura |
+| 04 | Biblioteca y buscador universal | ✅ Búsqueda en el texto con documento, revisión y página; abrir el original en la página; códigos DTC desde los documentos; citas en los casos |
+| **05** | **Asistente conectado con IA** | ✅ **Claude, ChatGPT o cualquier API compatible con OpenAI (también IA local sin internet: Ollama, LM Studio); clave en el Administrador de credenciales de Windows; vista previa obligatoria; respuestas con citas de los manuales** (esta entrega; falta verificarla dentro del `.exe` en Windows 11) |
 | 06 | Motor de diagnóstico | ⬜ Pendiente |
 | 07 | Diagramas inteligentes | ⬜ Visor diseñado; trazado automático pendiente |
-| 08 | IA local | ⬜ Pendiente |
+| 08 | IA local | 🟡 Ya se puede usar una IA local por servidor (Ollama, LM Studio) desde la fase 05. Pendiente: modelo integrado en el programa |
 | 09 | Validación en campo | ⬜ Pendiente |
 | 10 | Versión profesional Windows | ⬜ Pendiente |
 | 11 | **Nueva:** App Android | ⬜ Pendiente (la interfaz ya está pensada para celular) |
@@ -60,11 +60,14 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 - Pendiente: filtro por sistema (requiere asignar sistemas a las páginas).
 - **Entregable:** `HeavyDiag AI.exe` v0.4.0, verificado en Windows 11: búsqueda, códigos y visor en la página dentro del programa empaquetado, y migración de una base v0.3.
 
-### 05 · Asistente con IA
-- Proveedor reemplazable: ninguno, manual (copiar/pegar a ChatGPT), API oficial, local (futuro).
-- Vista previa obligatoria de lo que se envía; claves en el Administrador de credenciales de Windows.
-- Recuperación limitada de fragmentos (máx. 3) con citas.
-- Pruebas: T13, T14, T15.
+### 05 · Asistente con IA ✅
+- Proveedor reemplazable: desactivado, manual (copiar/pegar a ChatGPT), **Anthropic (Claude)**, **OpenAI (ChatGPT)** o **cualquier servidor compatible con la API de OpenAI**: IA local sin internet (Ollama, LM Studio, llama.cpp) u otras IA en línea (OpenRouter, Mistral, DeepSeek…). Modelo editable. Ver D35–D38.
+- **Vista previa obligatoria**: se envía exactamente el texto mostrado (se congela con proveedor, modelo y servidor); cancelar no envía nada y queda registrado.
+- **Claves en el Administrador de credenciales de Windows** (credencial genérica `HeavyDiag AI/<proveedor>`), nunca en la base, el registro de auditoría ni los mensajes de error.
+- **Recuperación limitada**: máximo 3 fragmentos literales de las revisiones vigentes (primero la página de un código escrito en la pregunta), con documento, revisión y página. Se pueden abrir en la página y citar en el caso.
+- La respuesta queda como nota **“Asistente · no verificado”** en el caso, con sus fuentes; avisa de citas inexistentes y de **valores con unidad que no aparecen en los fragmentos**. Sin fragmentos aplicables, la IA debe decir “Sin evidencia en los manuales indexados”.
+- Cada envío guarda en `ai_exchanges` el texto exacto, el modelo, el servidor, los fragmentos y las comprobaciones (migración `0005`).
+- Pruebas: T13, T14, T15 + citas, recuperación limitada, OpenAI y servidor local, direcciones seguras (50 en total).
 
 ### 06 · Motor de diagnóstico (v0.2)
 - Sesiones por síntoma, código o combinado; pasos ordenados de menor a mayor esfuerzo.
@@ -78,7 +81,8 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 - Circuitos eléctricos e hidráulicos como grafos: “trazar circuito” desde un componente.
 
 ### 08 · IA local (v0.4)
-- Modelo GGUF en la computadora; paquetes offline de conocimiento.
+- Desde la fase 05 ya funciona una IA local mediante un servidor compatible (Ollama, LM Studio) en la misma computadora o la red, sin internet.
+- Pendiente: modelo GGUF integrado en el programa (sin instalar nada aparte); paquetes offline de conocimiento.
 
 ### 09 · Validación en campo (v0.5)
 - Casos reales verificados por técnicos; métricas de precisión por síntoma.
@@ -116,3 +120,5 @@ Se mantienen T01–T17 del kit original ([kit_original/docs/ACEPTACION.md](../ki
 **Fase 03 — ejecutadas en Windows 11 con `npm test` y repetidas dentro del `.exe` empaquetado:** T03 PDF con texto + página escaneada e imagen (texto, OCR con confianza, original intacto, indexado en FTS5), T05 modelo nuevo creado como provisional solo con fabricante y tipo escritos (y no creado sin ellos), T06 multimodelo en revisión, documento ambiguo “sin clasificar” y serie solo como candidata, T07 corrección y reproceso sin perder la decisión del técnico, T08 nueva revisión con la anterior conservada (y una revisión más antigua importada después no cambia la vigente), T12 PDF ilegible aislado y cancelación durante el OCR con reintento.
 
 **Fase 04 — ejecutadas en Windows 11 con `npm test` y repetidas dentro del `.exe` empaquetado:** T09 buscar texto (sin acentos, frase exacta, página escaneada por OCR) y código (`168-03`, `CID 168 FMI 3`) → resultado con documento, revisión y página, y el visor abre esa página del original de esa revisión; T11 sin red: importar, leer, buscar y consultar códigos con toda conexión bloqueada (cero intentos). Además: filtros por modelo y tipo, revisiones anteriores, reproceso sin perder códigos ni vínculos, citas solo con texto literal.
+
+**Fase 05 — `npm test` (núcleo, con red simulada; ninguna prueba usa internet ni claves reales):** T13 IA no configurada (la app y la búsqueda funcionan, el modo manual prepara la consulta, sin clave no se envía nada y no hay ninguna conexión), T14 rechazar el envío (sin confirmar o con otro texto no se envía; cancelar queda registrado; lo enviado es exactamente la vista previa; la clave solo va en la cabecera y no aparece en ningún archivo de datos ni en los errores), T15 sin documento aplicable (la consulta lo declara y los valores sin fuente se marcan). Pendiente: repetirlas en Windows 11 dentro del `.exe` con el Administrador de credenciales real.
