@@ -311,7 +311,7 @@ class Importer extends EventEmitter {
     this._step(itemId, 'indexar');
     let result;
     try {
-      result = tx(db, () => this._apply(rev, pages, total, found));
+      result = tx(db, () => { const r = this._apply(rev, pages, total, found); this.search.indexSystems(revId); return r; });
     } catch (e) {
       setRev('error', null, 'No se pudo guardar el texto extraído: ' + e.message);
       return this._end(itemId, 'importado', { revisionId: revId });

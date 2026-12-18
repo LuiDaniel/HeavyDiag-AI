@@ -1,5 +1,15 @@
 # Cambios
 
+## Sin publicar
+**Fase 04 · Filtro por sistema** — cierra el pendiente de la fase 04.
+
+### Agregado
+- **Sistema por página** (motor, hidráulico, eléctrico, monitor y cabina, tren de rodaje, refrigeración): al leer un documento se propone el sistema de cada página por los términos de su texto (español e inglés, sin acentos), con la **línea literal** como evidencia. Un término fuerte (“sistema hidráulico”, “alternador”, “radiador”) basta; los débiles (“sensor”, “conector”) necesitan sumar dos. Los esquemas hidráulicos y eléctricos asignan su sistema a todas sus páginas (D35).
+- **Filtro por sistema** en la Biblioteca (árbol “Por sistema”) y en Códigos DTC; cada resultado muestra los sistemas de su página.
+- En **Ver texto** de una página: confirmar, quitar o agregar sistemas. Las decisiones del técnico se conservan al reprocesar y al reconstruir el índice, y quedan en la auditoría (`sistema.asignado`, `sistema.quitado`).
+- Migración `0005_sistemas_paginas` (`page_systems`). Al aplicarla se proponen los sistemas de los documentos ya leídos, sin volver a leerlos.
+- 5 pruebas nuevas (45 en total).
+
 ## v0.4.0 — 2026-12-07
 **Fase 04 · Biblioteca y buscador universal** — encontrar cualquier cosa escrita en los manuales y llegar a su página.
 
