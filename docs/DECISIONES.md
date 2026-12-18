@@ -36,6 +36,7 @@
 | D32 | 2026-12-07 | **Citas en los casos solo con texto literal**: al citar, el extracto se guarda únicamente si existe tal cual en la página; si no, se guarda la página sin cita. Reprocesar conserva la identidad de los códigos que siguen en su página (los casos no pierden el vínculo). | Una cita debe poder comprobarse en el original; un extracto alterado sería una fuente inventada. |
 | D33 | 2026-12-07 | **El índice se reconstruye** al aplicar la migración 0004, al restaurar un respaldo y a pedido (Configuración). La reconstrucción verifica la integridad de FTS5 y vuelve a leer los códigos desde las páginas ya guardadas. | No hace falta volver a leer ni a hacer OCR de los documentos; el índice siempre corresponde a la base. |
 | D34 | 2026-12-07 | El modo navegador de desarrollo sirve el original por `/api/original` (solo 127.0.0.1, `nosniff` y CSP restrictiva) para probar “Abrir en pág.”. | Solo para revisar la interfaz; la app real no usa servidor. |
+| D35 | 2026-12-18 | **Sistema por página** propuesto por reglas de términos (español e inglés, sin acentos): un término fuerte basta, los débiles suman de a uno y se necesitan dos; “motor” a secas no cuenta (motor de giro, motor apagado). Evidencia = la línea literal. Esquema hidráulico/eléctrico → su sistema en todas sus páginas. Clave (revisión, página, sistema) para que las decisiones del técnico (confirmar, quitar, agregar) sobrevivan al reproceso; lo quitado no se vuelve a proponer. El filtro incluye propuestos y confirmados. | Sin IA y sin conexión. Es una ayuda para filtrar, no un dato técnico: queda “por confirmar” con su evidencia. Las reglas se ajustarán con manuales reales (ver pendientes). |
 
 ## Pendientes abiertos
 - Confirmar rangos de serie de 320C L y 329E contra documentación autorizada.
@@ -43,6 +44,6 @@
 - Firmar el instalador de Windows (fase 10).
 - Definir el proveedor de IA en línea (API oficial) y su costo.
 - Conseguir manuales autorizados para pruebas reales (no se guardan en el repositorio): medir la precisión del OCR y de la clasificación con documentos reales antes de ajustar reglas.
-- Asignar sistemas (hidráulico, eléctrico…) a las páginas para filtrar la búsqueda por sistema.
+- Medir con manuales reales la precisión de los sistemas propuestos por página antes de ajustar los términos (D35).
 - Medir con manuales reales qué formatos de código aparecen (tablas con columnas separadas, códigos de otras marcas) antes de ampliar los patrones.
 - Lectura de tablas de aplicabilidad de varias columnas y de rangos de serie en tablas (hoy se leen líneas de texto).

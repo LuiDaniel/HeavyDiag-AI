@@ -3,10 +3,12 @@
    - FTS5 (unicode61, sin acentos): "presion" encuentra "presión".
    - Cada resultado cita documento, revisión y página (índice del PDF y etiqueta impresa).
    - Lo que escribe el usuario nunca se pasa crudo a FTS5: se separa en términos y cada uno va entre comillas.
-   - Por defecto solo revisiones vigentes; las anteriores se marcan como tales. */
+   - Por defecto solo revisiones vigentes; las anteriores se marcan como tales.
+   - Filtro por sistema: solo páginas con ese sistema asignado (propuesto o confirmado; nunca las quitadas por el técnico). */
 const { uuid, tx } = require('./db');
 const { findCodes, codeKeys } = require('./codes');
 const { KINDS } = require('./documents');
+const { systemsRepo } = require('./systems');
 
 const MAX_ROWS = 400;
 const tokens = s => String(s).normalize('NFC').split(/[^\p{L}\p{N}_-]+/u).map(t => t.replace(/^-+|-+$/g, '')).filter(t => t && /[\p{L}\p{N}]/u.test(t));
@@ -28,13 +30,16 @@ function ftsQuery(input) {
 function searchRepo(db) {
   const modelsOf = db.prepare(`SELECT model_id, status FROM document_applicability WHERE revision_id = ? AND model_id IS NOT NULL AND status <> 'rechazado'`);
   const applies = (revId, modelId) => !modelId || modelsOf.all(revId).some(a => a.model_id === modelId);
+  const systems = systemsRepo(db);
+  const onSystem = (rev, page) => `EXISTS (SELECT 1 FROM page_systems ps WHERE ps.revision_id = ${rev} AND ps.page_index = ${page} AND ps.system_id = ? AND ps.status <> 'rechazado')`;
 
   /** Ocurrencias de códigos: por clave normalizada o por texto. */
-  function codeRows({ keys = null, text = null, modelId = null, includeOld = true, limit = 500 } = {}) {
+  function codeRows({ keys = null, text = null, modelId = null, systemId = null, includeOld = true, limit = 500 } = {}) {
     const where = [], args = [];
     if (keys && keys.length) { where.push(`f.code_key IN (${keys.map(() => '?').join(',')})`); args.push(...keys); }
     if (text) { where.push('(f.code LIKE ? OR f.description LIKE ? OR f.code_key LIKE ?)'); args.push(`%${text}%`, `%${text}%`, `%${text}%`); }
     if (!includeOld) where.push('d.current_revision_id = r.id');
+    if (systemId) { where.push(onSystem('e.revision_id', 'e.page_index')); args.push(systemId); }
     const rows = db.prepare(`
       SELECT f.id, f.code, f.code_key, f.protocol, f.description, e.page_index, e.printed_label, e.quote,
              r.id AS revision_id, r.revision_label, (d.current_revision_id = r.id) AS is_current,
@@ -46,7 +51,7 @@ function searchRepo(db) {
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY f.code_key, is_current DESC, d.title, e.page_index LIMIT ?`).all(...args, limit * 2);
     return rows.filter(r => applies(r.current_revision_id, modelId)).slice(0, limit)
-      .map(r => ({ ...r, models: modelsOf.all(r.current_revision_id).map(a => a.model_id), kind_label: KINDS[r.doc_kind] || r.doc_kind }));
+      .map(r => ({ ...r, models: modelsOf.all(r.current_revision_id).map(a => a.model_id), systems: systems.activeFor(r.revision_id, r.page_index), kind_label: KINDS[r.doc_kind] || r.doc_kind }));
   }
 
   return {
@@ -54,7 +59,7 @@ function searchRepo(db) {
     /**
      * @returns {{query, results:[{documentId,title,revisionId,revisionLabel,isCurrent,page,printedLabel,snippet,textSource,ocrConfidence,match}], total, truncated, codeKeys}}
      */
-    search(q, { modelId = null, kind = null, includeOld = false, limit = 50, offset = 0 } = {}) {
+    search(q, { modelId = null, kind = null, systemId = null, includeOld = false, limit = 50, offset = 0 } = {}) {
       q = String(q || '').trim().slice(0, 200);
       const match = ftsQuery(q);
       const keys = codeKeys(q);
@@ -62,7 +67,7 @@ function searchRepo(db) {
       const seenPages = new Set();
       // 1) Si parece un código, primero sus apariciones exactas en documentos
       if (keys.length) {
-        for (const c of codeRows({ keys, modelId, includeOld })) {
+        for (const c of codeRows({ keys, modelId, systemId, includeOld })) {
           if (kind && c.doc_kind !== kind) continue;
           const pk = `${c.revision_id}|${c.page_index}`;
           if (seenPages.has(pk)) continue;
@@ -71,7 +76,7 @@ function searchRepo(db) {
           const snippet = at >= 0 ? c.quote.slice(0, at) + '\u0002' + c.code + '\u0003' + c.quote.slice(at + c.code.length) : c.quote;
           results.push({ match: 'codigo', code: c.code, codeKey: c.code_key, documentId: c.document_id, title: c.title, kindLabel: c.kind_label, publicationNo: c.publication_no,
             revisionId: c.revision_id, revisionLabel: c.revision_label, isCurrent: !!c.is_current, page: c.page_index, printedLabel: c.printed_label,
-            snippet, textSource: c.text_source, ocrConfidence: c.ocr_confidence, models: c.models });
+            snippet, textSource: c.text_source, ocrConfidence: c.ocr_confidence, models: c.models, systems: c.systems });
         }
       }
       // 2) Texto completo
@@ -80,6 +85,7 @@ function searchRepo(db) {
         const where = ['chunks_fts MATCH ?'], args = [match];
         if (!includeOld) where.push('d.current_revision_id = r.id');
         if (kind) { where.push('d.doc_kind = ?'); args.push(kind); }
+        if (systemId) { where.push(onSystem('r.id', 'p.page_index')); args.push(systemId); }
         if (modelId) { where.push(`EXISTS (SELECT 1 FROM document_applicability a WHERE a.revision_id = d.current_revision_id AND a.model_id = ? AND a.status <> 'rechazado')`); args.push(modelId); }
         let rows;
         try {
@@ -101,17 +107,18 @@ function searchRepo(db) {
           seenPages.add(pk);
           results.push({ match: 'texto', documentId: r.document_id, title: r.title, kindLabel: KINDS[r.doc_kind] || r.doc_kind, publicationNo: r.publication_no,
             revisionId: r.revision_id, revisionLabel: r.revision_label, isCurrent: !!r.is_current, page: r.page_index, printedLabel: r.printed_label,
-            snippet: r.snip, textSource: r.text_source, ocrConfidence: r.ocr_confidence, models: modelsOf.all(r.current_revision_id).map(a => a.model_id) });
+            snippet: r.snip, textSource: r.text_source, ocrConfidence: r.ocr_confidence, models: modelsOf.all(r.current_revision_id).map(a => a.model_id),
+            systems: systems.activeFor(r.revision_id, r.page_index) });
         }
       }
       return { query: q, fts: match, codeKeys: keys, total: results.length, truncated, results: results.slice(offset, offset + limit) };
     },
 
     /** Códigos hallados en documentos, agrupados por clave. */
-    codes({ q = '', modelId = null, includeOld = false } = {}) {
+    codes({ q = '', modelId = null, systemId = null, includeOld = false } = {}) {
       q = String(q || '').trim().slice(0, 60);
       const keys = codeKeys(q);
-      const rows = codeRows({ keys: keys.length ? keys : null, text: !keys.length && q ? q : null, modelId, includeOld });
+      const rows = codeRows({ keys: keys.length ? keys : null, text: !keys.length && q ? q : null, modelId, systemId, includeOld });
       const groups = new Map();
       for (const r of rows) {
         if (!groups.has(r.code_key)) groups.set(r.code_key, { key: r.code_key, protocol: r.protocol, codes: new Set(), occurrences: [] });
@@ -119,7 +126,7 @@ function searchRepo(db) {
         g.codes.add(r.code);
         g.occurrences.push({ faultCodeId: r.id, code: r.code, description: r.description, quote: r.quote, documentId: r.document_id, title: r.title,
           kindLabel: r.kind_label, revisionId: r.revision_id, revisionLabel: r.revision_label, isCurrent: !!r.is_current, page: r.page_index,
-          printedLabel: r.printed_label, textSource: r.text_source, ocrConfidence: r.ocr_confidence, models: r.models });
+          printedLabel: r.printed_label, textSource: r.text_source, ocrConfidence: r.ocr_confidence, models: r.models, systems: r.systems });
       }
       return [...groups.values()].map(g => ({ ...g, codes: [...g.codes] }));
     },
@@ -164,7 +171,10 @@ function searchRepo(db) {
       return found.length;
     },
 
-    /** Reconstruye el índice de texto (FTS5) y los códigos desde el texto guardado. No vuelve a leer los archivos. */
+    /** Propone sistemas para las páginas de una revisión (se llama al terminar de procesarla). */
+    indexSystems: revisionId => systems.indexRevision(revisionId),
+
+    /** Reconstruye el índice de texto (FTS5), los códigos y los sistemas propuestos desde el texto guardado. No vuelve a leer los archivos. */
     rebuild() {
       return tx(db, () => {
         db.exec(`INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild')`);
@@ -174,7 +184,8 @@ function searchRepo(db) {
         const pagesOf = db.prepare('SELECT page_index AS "index", text FROM document_pages WHERE revision_id = ? ORDER BY page_index');
         for (const r of revs) codes += this.indexCodes(r.id, pagesOf.all(r.id));
         const chunks = db.prepare('SELECT COUNT(*) AS n FROM document_chunks').get().n;
-        return { chunks, codes, revisions: revs.length };
+        const pageSystems = systems.rebuild();
+        return { chunks, codes, pageSystems, revisions: revs.length };
       });
     },
 

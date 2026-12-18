@@ -67,7 +67,7 @@ Las mismas pantallas leen la base real. Diferencias con el prototipo:
 - **Configuración**: rutas reales, comprobar integridad, respaldo y restauración.
 
 ## En la app v0.4
-- **Biblioteca**: el buscador busca en el texto de todas las páginas ✅ (sin acentos, “frases”, OCR) y después por título ✅; cada resultado muestra documento, revisión, publicación y página impresa/PDF con el extracto resaltado ✅; **Abrir en pág. N** ✅ (ventana de solo lectura), **Ver texto** ✅ y **Citar en un caso** ✅; el árbol filtra también la búsqueda ✅; “Incluir revisiones anteriores” ✅. Filtro por sistema ⏳.
+- **Biblioteca**: el buscador busca en el texto de todas las páginas ✅ (sin acentos, “frases”, OCR) y después por título ✅; cada resultado muestra documento, revisión, publicación y página impresa/PDF con el extracto resaltado ✅; **Abrir en pág. N** ✅ (ventana de solo lectura), **Ver texto** ✅ y **Citar en un caso** ✅; el árbol filtra también la búsqueda ✅; “Incluir revisiones anteriores” ✅. Filtro por sistema ✅ (árbol “Por sistema”; en “Ver texto” se confirman, quitan o agregan los sistemas de la página).
 - **Códigos DTC**: códigos escritos en los manuales ✅, agrupados, con cada aparición, revisión y página; filtro por modelo ✅; estado vacío que no adivina significados ✅.
 - **Diagnóstico**: el código registrado indica si aparece en un documento ✅ (con aviso si el documento no es del modelo); **Buscar en los manuales** y citar ✅; quitar una cita ✅.
 - **Informes**: fuente de cada código y **Fuentes citadas** ✅.

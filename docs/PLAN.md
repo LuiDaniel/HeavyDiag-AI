@@ -57,7 +57,7 @@ Aplicación de escritorio para Windows 11 (y luego Android) que ayuda a técnico
 - En los casos: el código registrado muestra dónde aparece; buscar en los manuales y citar páginas (D32); fuentes citadas en el informe.
 - Búsqueda universal Ctrl K con el texto de los manuales.
 - Pruebas: T09, T11 + filtros, reproceso, citas y consultas seguras (40 en total).
-- Pendiente: filtro por sistema (requiere asignar sistemas a las páginas).
+- Filtro por sistema: cada página recibe sistemas propuestos por su texto (con la línea como evidencia) o por ser un esquema hidráulico/eléctrico; el técnico los confirma, quita o agrega desde “Ver texto” (D35).
 - **Entregable:** `HeavyDiag AI.exe` v0.4.0, verificado en Windows 11: búsqueda, códigos y visor en la página dentro del programa empaquetado, y migración de una base v0.3.
 
 ### 05 · Asistente con IA
@@ -115,4 +115,4 @@ Se mantienen T01–T17 del kit original ([kit_original/docs/ACEPTACION.md](../ki
 
 **Fase 03 — ejecutadas en Windows 11 con `npm test` y repetidas dentro del `.exe` empaquetado:** T03 PDF con texto + página escaneada e imagen (texto, OCR con confianza, original intacto, indexado en FTS5), T05 modelo nuevo creado como provisional solo con fabricante y tipo escritos (y no creado sin ellos), T06 multimodelo en revisión, documento ambiguo “sin clasificar” y serie solo como candidata, T07 corrección y reproceso sin perder la decisión del técnico, T08 nueva revisión con la anterior conservada (y una revisión más antigua importada después no cambia la vigente), T12 PDF ilegible aislado y cancelación durante el OCR con reintento.
 
-**Fase 04 — ejecutadas en Windows 11 con `npm test` y repetidas dentro del `.exe` empaquetado:** T09 buscar texto (sin acentos, frase exacta, página escaneada por OCR) y código (`168-03`, `CID 168 FMI 3`) → resultado con documento, revisión y página, y el visor abre esa página del original de esa revisión; T11 sin red: importar, leer, buscar y consultar códigos con toda conexión bloqueada (cero intentos). Además: filtros por modelo y tipo, revisiones anteriores, reproceso sin perder códigos ni vínculos, citas solo con texto literal.
+**Fase 04 — ejecutadas en Windows 11 con `npm test` y repetidas dentro del `.exe` empaquetado:** T09 buscar texto (sin acentos, frase exacta, página escaneada por OCR) y código (`168-03`, `CID 168 FMI 3`) → resultado con documento, revisión y página, y el visor abre esa página del original de esa revisión; T11 sin red: importar, leer, buscar y consultar códigos con toda conexión bloqueada (cero intentos). Además: filtros por modelo, tipo y sistema, revisiones anteriores, reproceso sin perder códigos ni vínculos, citas solo con texto literal.

@@ -127,6 +127,7 @@ Implementado en [`app/src/core/backup.js`](../app/src/core/backup.js):
 | 2 | `0002_catalogo_inicial.sql` | Caterpillar; modelos piloto 320C L y 329E (excavadoras, estado provisional, **sin rangos de serie ni códigos**); sistemas; ajustes por defecto. |
 | 3 | `0003_extraccion.sql` | Estado de lectura por revisión: `process_status` (`pendiente, procesando, listo, error, cancelado`), `process_progress`, `process_error`, `processed_at`, `processor_version`; índices por estado, número de publicación y evidencia por revisión. |
 | 4 | `0004_busqueda.sql` | `fault_codes.code_key`: clave normalizada del código (`CID-168-3`, `SPN-110-0`, `EID-360`) con su índice. Al aplicarla se reconstruye el índice de búsqueda y se leen los códigos de los documentos ya importados (D33). |
+| 5 | `0005_sistemas_paginas.sql` | `page_systems`: sistema de cada página, clave (revisión, página, sistema) para sobrevivir al reproceso; `method` (`regla`, `tipo_documento`, `usuario`), `status` (`propuesto`, `confirmado`, `rechazado`), `evidence_text` (línea literal) y quién decidió. Al aplicarla se proponen los sistemas de los documentos ya leídos (D35). |
 
 ### Qué guarda la fase 03
 - `document_pages`: una fila por página con su texto, `text_source` (`texto`, `ocr`, `ninguno`), `ocr_confidence` y la etiqueta impresa (“Página 23”).

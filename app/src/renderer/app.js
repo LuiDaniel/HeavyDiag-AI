@@ -17,7 +17,7 @@ const S = {
   view: 'inicio', detail: null, session: null,
   modelSel: null, modelTab: 'resumen', modelOpenMobile: false, mQuery: '', mMfr: '',
   libNode: 'todo', libQuery: '', libOld: false, histFilter: 'todos',
-  codeQ: '', codeModel: '', evq: '', evAll: false,
+  codeQ: '', codeModel: '', codeSys: '', evq: '', evAll: false,
   composeKind: 'nota', safetyOk: false,
   report: null, reportDetail: null,
   aiSession: null, aiDraft: '',
@@ -44,6 +44,7 @@ function fmtWhen(iso) {
 }
 const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches'; };
 const today = () => new Date().toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
+const sysName = id => { const x = (D.systems || []).find(y => y.id === id); return x ? esc(x.name) : 'Sistema'; };
 const modelLabel = id => { const m = model(id); return m ? `${m.manufacturer === 'Caterpillar' ? 'CAT' : esc(m.manufacturer)} ${m.name}` : 'Modelo'; };
 const MODE_L = { sintoma: 'Síntoma', codigo: 'Código', combinado: 'Combinado' };
 
@@ -249,7 +250,7 @@ function hitRow(h, { cite = null } = {}) {
   return `<div class="res hit">
     <div class="pgb"><small>pág.</small><b>${printed ? esc(h.printedLabel) : h.page}</b>${printed ? `<small>PDF ${h.page}</small>` : ''}</div>
     <div class="tx"><b>${esc(h.title)}</b>
-      <div class="meta">${h.match === 'codigo' ? `<span class="tag acc">${ic('barcode')}Código</span>` : ''}<span class="faint" style="font-size:12px">${esc(h.kindLabel || '')}${h.revisionLabel ? ' · Rev. ' + esc(h.revisionLabel) : ''}${h.publicationNo ? ' · ' + esc(h.publicationNo) : ''}</span>${h.isCurrent ? '' : '<span class="tag warn">Revisión anterior</span>'}${ocr}${(h.models || []).map(m => `<span class="tag">${modelLabel(m)}</span>`).join('')}</div>
+      <div class="meta">${h.match === 'codigo' ? `<span class="tag acc">${ic('barcode')}Código</span>` : ''}<span class="faint" style="font-size:12px">${esc(h.kindLabel || '')}${h.revisionLabel ? ' · Rev. ' + esc(h.revisionLabel) : ''}${h.publicationNo ? ' · ' + esc(h.publicationNo) : ''}</span>${h.isCurrent ? '' : '<span class="tag warn">Revisión anterior</span>'}${ocr}${(h.models || []).map(m => `<span class="tag">${modelLabel(m)}</span>`).join('')}${(h.systems || []).map(x => `<span class="tag" title="Sistema asignado a esta página">${ic('tag')}${sysName(x)}</span>`).join('')}</div>
       <p class="snip">${markSnip(h.snippet)}</p></div>
     <div class="acts">
       <button class="btn sm primary" data-act="openPage" data-h="${k}">${ic('ext')}Abrir en pág. ${h.page}</button>
@@ -414,7 +415,9 @@ const ACTIVITY = {
   'revision.agregada': ['history', 'info', a => `Nueva revisión ${a.after?.revision || ''} de ${a.after?.publicacion || ''}${a.after?.vigente ? ' (vigente)' : ' (anterior, al historial)'}`],
   'base.migrada': ['db', '', a => `Base de datos actualizada (copia previa guardada)`],
   'indice.reconstruido': ['search', '', a => `Índice de búsqueda reconstruido (${plural(a.after?.chunks ?? 0, 'fragmento', 'fragmentos')}, ${plural(a.after?.codes ?? 0, 'código', 'códigos')})`],
-  'evidencia.citada': ['library', 'info', a => `Página ${a.after?.page ?? ''} citada en un caso`]
+  'evidencia.citada': ['library', 'info', a => `Página ${a.after?.page ?? ''} citada en un caso`],
+  'sistema.asignado': ['tag', 'ok', a => `${sysName(a.after?.systemId)} confirmado en la página ${a.after?.page ?? ''}`],
+  'sistema.quitado': ['tag', '', a => `${sysName(a.after?.systemId)} quitado de la página ${a.after?.page ?? ''}`]
 };
 function activityRow(a) {
   const [i, tone, f] = ACTIVITY[a.action] || ['info', '', () => a.action];
@@ -519,7 +522,9 @@ function resultRow(d) {
 }
 VIEWS.biblioteca = () => {
   const st = k => D.documents.filter(d => d.classification === k).length;
-  const filt = d => S.libNode === 'todo' ? true : S.libNode.startsWith('m:') ? d.models.includes(S.libNode.slice(2)) : S.libNode.startsWith('k:') ? d.doc_kind === S.libNode.slice(2) : d.classification === S.libNode;
+  const sysDocs = id => ((D.systems || []).find(x => x.id === id) || { documents: [] }).documents;
+  const filt = d => S.libNode === 'todo' ? true : S.libNode.startsWith('m:') ? d.models.includes(S.libNode.slice(2)) : S.libNode.startsWith('k:') ? d.doc_kind === S.libNode.slice(2)
+    : S.libNode.startsWith('s:') ? sysDocs(S.libNode.slice(2)).includes(d.id) : d.classification === S.libNode;
   const q = S.libQuery.trim().toLowerCase();
   const words = q ? q.split(/\s+/) : [];
   const list = D.documents.filter(filt).filter(d => !words.length || words.every(w => `${d.title} ${d.original_name} ${d.kind_label} ${d.publication_no || ''}`.toLowerCase().includes(w)));
@@ -528,10 +533,11 @@ VIEWS.biblioteca = () => {
   if (!D.documents.length) return `
     <div class="ph"><div><h1>Biblioteca</h1><p>Manuales y documentos locales. Los originales se conservan intactos y se identifican por SHA-256.</p></div></div>
     <div class="card">${empty('library', 'Tu biblioteca está vacía', 'Importa manuales de servicio, esquemas o fotos. HeavyDiag guarda una copia exacta del original, lee su texto y lo deja listo para buscar.', `<button class="btn primary" data-go="importar">${ic('upload')}Importar documentos</button>`)}</div>`;
-  // Búsqueda en el texto: el filtro del árbol aplica si es de modelo o de tipo
-  const opts = { modelId: S.libNode.startsWith('m:') ? S.libNode.slice(2) : null, kind: S.libNode.startsWith('k:') ? S.libNode.slice(2) : null, includeOld: !!S.libOld, limit: 60 };
+  // Búsqueda en el texto: el filtro del árbol aplica si es de modelo, de tipo o de sistema
+  const opts = { modelId: S.libNode.startsWith('m:') ? S.libNode.slice(2) : null, kind: S.libNode.startsWith('k:') ? S.libNode.slice(2) : null,
+    systemId: S.libNode.startsWith('s:') ? S.libNode.slice(2) : null, includeOld: !!S.libOld, limit: 60 };
   const sc = q ? cached('lib', JSON.stringify([S.libQuery.trim(), opts]), () => call('searchContent', S.libQuery.trim(), opts), () => S.view === 'biblioteca' && rerenderKeepFocus('lq')) : null;
-  const filterNote = opts.modelId ? ` · solo ${modelLabel(opts.modelId)}` : opts.kind ? ` · solo ${esc(D.kinds[opts.kind] || opts.kind)}` : '';
+  const filterNote = opts.modelId ? ` · solo ${modelLabel(opts.modelId)}` : opts.kind ? ` · solo ${esc(D.kinds[opts.kind] || opts.kind)}` : opts.systemId ? ` · solo páginas de ${sysName(opts.systemId)}` : '';
   const content = !q ? '' : `
       <div class="sec-h"><span class="muted" style="font-size:13px"><b>En el texto</b> · ${sc.value ? `${sc.value.total}${sc.value.truncated ? '+' : ''} página${sc.value.total === 1 ? '' : 's'}` : sc.error ? 'error' : 'buscando…'}${filterNote}</span><span class="sp"></span>
         <label class="check" style="font-size:12.5px"><input type="checkbox" id="libOld" ${S.libOld ? 'checked' : ''}> Incluir revisiones anteriores</label></div>
@@ -551,6 +557,8 @@ VIEWS.biblioteca = () => {
       ${D.models.map(m => nb('m:' + m.id, modelLabel(m.id), D.documents.filter(d => d.models.includes(m.id)).length, 1)).join('')}
       <div class="th">Por tipo</div>
       ${kinds.map(k => nb('k:' + k, esc(D.kinds[k] || k), D.documents.filter(d => d.doc_kind === k).length, 1)).join('')}
+      <div class="th" title="Sistemas asignados a las páginas: propuestos por el texto o confirmados por ti">Por sistema</div>
+      ${(D.systems || []).map(x => nb('s:' + x.id, esc(x.name), x.documents.length, 1)).join('')}
       <div class="th">Estado</div>
       ${nb('validado', 'Validados', st('validado'), 1)}${nb('provisional', 'Provisionales', st('provisional'), 1)}${nb('revision', 'Revisión pendiente', st('revision'), 1)}${nb('desconocido', 'Sin clasificar', st('desconocido'), 1)}
     </div></aside>
@@ -773,7 +781,7 @@ VIEWS.codigos = () => {
   const head = `<div class="ph"><div><h1>Códigos DTC</h1><p>Códigos escritos en tus manuales, cada uno con su documento, revisión y página. La descripción es el texto del documento tal cual: HeavyDiag no agrega significados ni catálogos propios.</p></div></div>`;
   if (!D.faultCodeCount) return head + `<div class="card">${empty('barcode', 'Aún no hay códigos en tus documentos', 'Al leer tus manuales, HeavyDiag reconoce códigos escritos como “CID 0168 FMI 03”, “SPN 110 FMI 0” o “EID 0360” y guarda la página donde aparecen. Importa un manual con su tabla de códigos.',
     `<button class="btn primary" data-go="importar">${ic('upload')}Importar documentos</button><button class="btn" data-go="diagnostico">${ic('pulse')}Ir a Diagnóstico</button>`)}</div>`;
-  const opts = { q: S.codeQ.trim(), modelId: S.codeModel || null, includeOld: false };
+  const opts = { q: S.codeQ.trim(), modelId: S.codeModel || null, systemId: S.codeSys || null, includeOld: false };
   const c = cached('codes', JSON.stringify(opts), () => call('faultCodes', opts), () => S.view === 'codigos' && rerenderKeepFocus('cq'));
   const occ = o => `<div class="li"><span class="tx"><b>${o.description ? '«' + esc(o.description) + '»' : '<span class="faint">Sin texto junto al código</span>'}</b>
       <small><span class="mono">${esc(o.code)}</span> · ${esc(o.title)}${o.revisionLabel ? ' · Rev. ' + esc(o.revisionLabel) : ''} · ${pageLabel(o.page, o.printedLabel)}${o.textSource === 'ocr' ? ` · <span class="tag info">OCR${o.ocrConfidence != null ? ' ' + Math.round(o.ocrConfidence) + ' %' : ''}</span>` : ''}${o.models.length ? '' : ' · <span class="warn-t">documento sin modelo asignado</span>'}</small></span>
@@ -786,6 +794,10 @@ VIEWS.codigos = () => {
     <button class="fchip" data-act="codeModel" data-k="" aria-pressed="${!S.codeModel}">Todos los documentos</button>
     ${models.map(m => `<button class="fchip" data-act="codeModel" data-k="${m.id}" aria-pressed="${S.codeModel === m.id}">${modelLabel(m.id)}</button>`).join('')}
   </div>
+  ${(D.systems || []).some(x => x.pages) ? `<div class="chips" style="margin:-4px 0 14px">
+    <button class="fchip" data-act="codeSys" data-k="" aria-pressed="${!S.codeSys}">Todos los sistemas</button>
+    ${D.systems.filter(x => x.pages).map(x => `<button class="fchip" data-act="codeSys" data-k="${x.id}" aria-pressed="${S.codeSys === x.id}">${esc(x.name)}</button>`).join('')}
+  </div>` : ''}
   <div class="sec-h"><span class="muted" style="font-size:13px">${c.error ? 'Error' : !c.value ? 'Buscando…' : `${groups.length} código${groups.length === 1 ? '' : 's'}${opts.q ? ' coinciden' : ' en tus documentos'}`}</span></div>
   ${c.error ? `<div class="card">${empty('alert', 'No se pudo buscar', esc(c.error))}</div>`
     : groups.length ? groups.map(g => `<div class="card codeg"><div class="card-h"><span class="code">${esc(g.codes.join(' · '))}</span><span class="tag">${esc(g.protocol || '')}</span><span class="sp"></span><span class="faint" style="font-size:12px">${g.occurrences.length} aparición${g.occurrences.length === 1 ? '' : 'es'}</span></div>
@@ -1159,6 +1171,20 @@ async function docInfo(id) {
     `${busy(d) ? `<button class="btn" data-act="cancelProc" data-id="${d.id}">${ic('x')}Cancelar lectura</button>` : `<button class="btn" data-act="reprocess" data-id="${d.id}">${ic('refresh')}Reprocesar</button>`}
      <button class="btn" data-act="openDoc" data-id="${d.id}">${ic('ext')}Abrir original</button><button class="btn primary" data-act="closeSheet">Listo</button>`);
 }
+const SYS_METHOD_L = { regla: 'propuesto por el texto de la página', tipo_documento: 'por el tipo de documento', usuario: 'agregado por ti' };
+/** Sistemas de una página: confirmar o quitar lo propuesto, o agregar otro. Filtran la búsqueda de la Biblioteca. */
+function pageSystemsBlock(docId, revId, page, list) {
+  const on = list.filter(x => x.status !== 'rechazado');
+  const have = new Set(on.map(x => x.system_id));
+  const rest = (D.systems || []).filter(x => !have.has(x.id));
+  const btn = (x, val, label, cls = 'ghost') => `<button class="btn sm ${cls}" data-act="pageSys" data-doc="${docId}" data-rev="${revId}" data-page="${page}" data-sys="${x}" data-on="${val}">${label}</button>`;
+  return `<div class="lbl-s">Sistemas de esta página</div>
+    ${on.length ? `<div class="card list" style="margin-bottom:8px">${on.map(x => `<div class="li"><span class="tx"><b>${esc(x.name)}</b>
+        <small${x.evidence_text ? ` title="${esc(x.evidence_text)}"` : ''}>${x.status === 'confirmado' ? 'Confirmado' : 'Por confirmar · ' + SYS_METHOD_L[x.method]}${x.evidence_text ? ` · «${esc(x.evidence_text)}»` : ''}</small></span>
+        ${x.status === 'propuesto' ? btn(x.system_id, 1, `${ic('check')}Confirmar`) : ''}${btn(x.system_id, 0, `${ic('x')}Quitar`)}</div>`).join('')}</div>`
+      : '<p class="faint" style="font-size:12.5px;margin:4px 2px 8px">Ningún sistema asignado: esta página no aparece al filtrar la búsqueda por sistema.</p>'}
+    ${rest.length ? `<div class="chips" style="margin:0 0 14px">${rest.map(x => `<button class="fchip" data-act="pageSys" data-doc="${docId}" data-rev="${revId}" data-page="${page}" data-sys="${x.id}" data-on="1">${ic('plus')}${esc(x.name)}</button>`).join('')}</div>` : ''}`;
+}
 /** Texto extraído de una página, tal cual: sirve para comprobar qué leyó la app (y el OCR) antes de confiar en él. */
 async function pageViewer(docId, revId, page) {
   const d = doc(docId);
@@ -1168,6 +1194,7 @@ async function pageViewer(docId, revId, page) {
   openSheet(`Página ${p.page_index}${p.printed_label && p.printed_label !== String(p.page_index) ? ` (impresa: ${esc(p.printed_label)})` : ''}`, `
     <p class="muted" style="margin-top:0;font-size:12.5px">${esc(d ? d.title : '')} · ${SOURCE_L[p.text_source]}${p.ocr_confidence != null ? ` · confianza del OCR ${p.ocr_confidence} %` : ''}</p>
     ${p.text_source === 'ocr' ? `<div class="noev">${ic('info')}<span>Texto reconocido por OCR: puede tener errores. Compáralo con el original antes de usar un valor.</span></div>` : ''}
+    ${pageSystemsBlock(docId, revId, page, p.systems || [])}
     <pre class="ptext">${p.text ? esc(p.text) : '<span class="faint">Esta página no tiene texto legible.</span>'}</pre>`,
     `<button class="btn" data-act="docInfo" data-id="${docId}">${ic('chevl')}Volver</button>
      <button class="btn" data-act="openPage" data-rev="${revId}" data-page="${page}" data-title="${esc(d ? d.title : '')}">${ic('ext')}Abrir el original aquí</button>
@@ -1233,11 +1260,18 @@ const ACT = {
   uncite: async b => { await run(() => call('uncite', S.session, b.dataset.id), 'Cita quitada'); await refresh(); },
   evidenceSearch: () => evidenceSheet(),
   codeModel: b => { S.codeModel = b.dataset.k; render(); },
+  codeSys: b => { S.codeSys = b.dataset.k; render(); },
   rebuildIndex: async () => { const r = await run(() => call('rebuildIndex')); if (r) toast(`Índice reconstruido: ${plural(r.chunks, 'fragmento', 'fragmentos')} de texto y ${plural(r.codes, 'código', 'códigos')}`); await refresh(); },
   acceptCand: async b => { await run(() => call('acceptCandidate', b.dataset.id), 'Modelo confirmado'); await refresh(); },
   reprocess: async b => { await run(() => call('reprocessDocument', b.dataset.id), 'Se volverá a leer el documento'); closeSheet(true); await refresh(); },
   cancelProc: async b => { await run(() => call('cancelProcessing', b.dataset.id), 'Cancelando la lectura…'); },
   pageText: b => pageViewer(b.dataset.doc, b.dataset.rev, Number(b.dataset.page)),
+  pageSys: async b => {
+    const { doc: d, rev, page, sys, on } = b.dataset;
+    await run(() => call('setPageSystem', rev, Number(page), sys, on === '1'), on === '1' ? 'Sistema confirmado en la página' : 'Sistema quitado de la página');
+    await refresh();
+    await pageViewer(d, rev, Number(page));
+  },
   pickFiles: async () => { const p = await run(() => hd.pickFiles()); if (p && p.length) startImport(p.map(path => ({ path })), 'archivos'); },
   pickFolder: async () => {
     const p = await run(() => hd.pickFolderFiles());
