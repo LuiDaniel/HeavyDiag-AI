@@ -340,8 +340,13 @@ CREATE TABLE ai_exchanges (
   payload_sent  TEXT NOT NULL,                      -- texto exacto que el usuario aprobó
   consent_at    TEXT NOT NULL,
   response      TEXT,
-  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  model         TEXT,                                -- 0005: modelo que respondió
+  endpoint      TEXT,                                -- 0005: servidor (sin credenciales)
+  fragments_json TEXT,                               -- 0005: fragmentos enviados (documento, revisión, página, texto)
+  checks_json   TEXT                                 -- 0005: citas válidas/inexistentes y valores sin fuente
 );
+CREATE INDEX ix_ai_session ON ai_exchanges(session_id, created_at);
 
 -- ───────────────────────── Sistema ─────────────────────────
 

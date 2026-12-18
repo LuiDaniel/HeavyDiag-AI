@@ -185,13 +185,15 @@ test('códigos sin documentar se registran como tales; verificar exige conclusi�
   core.close();
 });
 
-test('T14 · los ajustes rechazan claves secretas y modos de IA no disponibles', () => {
+test('T14 · los ajustes rechazan claves secretas y modos de IA no válidos', () => {
   const { core, api } = newCore();
   assert.throws(() => api.setSetting('openai_api_key', 'sk-x'), /no permitido/);
   assert.throws(() => core.db.prepare("SELECT 1").get() && require('../src/core/system').settingsRepo(core.db).set('apiKey', 'x'), /secretos/);
-  assert.throws(() => api.setSetting('aiMode', 'online'), /fase 05/);
+  assert.throws(() => api.setSetting('aiMode', 'online'), /no válido/);
   api.setSetting('aiMode', 'manual');
   assert.equal(api.snapshot().settings.aiMode, 'manual');
+  api.setSetting('aiMode', 'api');
+  assert.equal(api.snapshot().settings.aiMode, 'api');
   core.close();
 });
 

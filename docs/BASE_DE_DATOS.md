@@ -16,7 +16,7 @@
 | Clasificación auditable | `classification_candidates` guarda campo, valor, método (nombre de archivo, portada, tabla, OCR, IA, usuario), fuerza y estado. `audit_log` registra cada corrección. |
 | Búsqueda rápida y sin red | `chunks_fts` (FTS5, sin distinción de acentos, códigos con guiones como un solo token), sincronizada con triggers en la misma transacción. |
 | Hipótesis ≠ diagnóstico | `session_hypotheses.status` distingue `pendiente / en_prueba / descartada / confirmada`; `diagnostic_sessions.verified_by` exige un técnico. |
-| Privacidad de IA | `ai_exchanges.payload_sent` guarda exactamente lo que el usuario aprobó enviar. Las claves de API nunca se guardan en la base (van al Administrador de credenciales de Windows). |
+| Privacidad de IA | `ai_exchanges.payload_sent` guarda exactamente lo que el usuario aprobó enviar; desde la migración `0005` también el modelo, el servidor, los fragmentos enviados y las comprobaciones de la respuesta. Las claves de API nunca se guardan en la base (van al Administrador de credenciales de Windows). |
 
 ## Mapa de entidades
 

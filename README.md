@@ -1,11 +1,11 @@
-# HeavyDiag AI — v0.4.0
+# HeavyDiag AI — v0.5.0
 
 Aplicación de diagnóstico de maquinaria pesada (excavadoras CAT 320C L y 329E) para Windows y, después, Android.
 Funciona sin internet; la IA es opcional.
 
 | Entrega | Fase | Qué es |
 |---|---|---|
-| `app/` | **04 · Biblioteca y buscador universal** | La app de escritorio real: guarda máquinas, documentos, casos y mediciones en SQLite; lee el texto de cada página de los manuales (con OCR en escaneos), propone modelo y tipo con su evidencia, reconoce nuevas revisiones, **busca dentro del texto** con documento, revisión y página, **abre el original en esa página** y reúne los **códigos DTC** escritos en los manuales. |
+| `app/` | **05 · Asistente con IA** | La app de escritorio real: guarda máquinas, documentos, casos y mediciones en SQLite; lee el texto de cada página de los manuales (con OCR en escaneos), propone modelo y tipo con su evidencia, reconoce nuevas revisiones, **busca dentro del texto** con documento, revisión y página, **abre el original en esa página** reúne los **códigos DTC** escritos en los manuales y tiene un **asistente con IA**: Claude, ChatGPT o cualquier IA compatible con la API de OpenAI, incluida una **IA local sin internet** (Ollama, LM Studio), con vista previa obligatoria y respuestas citadas con la página del manual. |
 | `prototipo/` | 01 · Interfaz | El prototipo visual con datos ficticios, como referencia de diseño. |
 
 HeavyDiag es un **programa de escritorio de Windows** (ventana propia, sin navegador ni servidor). Electron solo es el motor por dentro de esa ventana: la app guarda sus datos en tu computadora y funciona sin internet.
@@ -69,9 +69,20 @@ y entra a http://127.0.0.1:5180.
 | `docs/BASE_DE_DATOS.md` | Base SQLite tabla por tabla, migraciones, ubicación en disco, respaldo. |
 | `docs/schema.sql` | Esquema completo de referencia. |
 | `docs/DISENO.md` · `docs/PANTALLAS.md` | Sistema de diseño y pantallas. |
-| `docs/DECISIONES.md` | Decisiones (D01–D34) y pendientes. |
+| `docs/DECISIONES.md` | Decisiones (D01–D38) y pendientes. |
 | `CHANGELOG.md` | Historial de versiones. |
 | `kit_original/` | El kit preparado en ChatGPT, sin cambios. |
 
 ## Siguiente fase
-**05 · Asistente conectado con IA**: proveedor en línea por API oficial, con la clave guardada por Windows (nunca en la base ni en los registros), vista previa obligatoria de lo que se envía y respuestas con las citas encontradas por el buscador de la fase 04.
+**06 · Motor de diagnóstico**: sesiones por síntoma o código con pasos ordenados de menor a mayor esfuerzo, reglas versionadas e hipótesis ponderadas.
+
+## Asistente con IA (fase 05)
+En **Configuración → Inteligencia artificial** elige el modo **API o local** y un proveedor:
+
+| Proveedor | Necesita internet | Clave |
+|---|---|---|
+| Anthropic (Claude) — modelo predeterminado `claude-opus-5-5` | Sí | Sí, en el Administrador de credenciales de Windows |
+| OpenAI (ChatGPT) — modelo predeterminado `gpt-6.3-astra` | Sí | Sí, en el Administrador de credenciales de Windows |
+| Compatible con OpenAI: **Ollama** (`http://127.0.0.1:11434/v1`), **LM Studio** (`http://127.0.0.1:1234/v1`) u otras IA en línea (`https://…/v1`) | No, si el servidor está en tu computadora o tu red | Opcional |
+
+El modelo se puede cambiar en Configuración. Antes de cada envío ves **exactamente** el texto que saldrá (instrucciones, contexto del caso y hasta 3 fragmentos de tus manuales con su página); nada sale hasta que pulses **Enviar**. La respuesta queda como **no verificada**, con sus fuentes, y avisa si trae valores que no están en los fragmentos. La clave se puede ver o borrar en Windows en *Panel de control → Administrador de credenciales → Credenciales de Windows → “HeavyDiag AI/…”*.

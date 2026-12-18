@@ -13,8 +13,10 @@ const { Importer } = require('./importer');
 const { searchRepo } = require('./search');
 const backup = require('./backup');
 const { ensureLangDir } = require('./extract');
+const { aiRepo } = require('./ai');
+const { defaultStore } = require('./credman');
 
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.0';
 
 function defaultDirs() {
   const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
@@ -27,7 +29,8 @@ function createCore(opts = {}) {
   const custom = opts.dataDir || process.env.HEAVYDIAG_DATA_DIR || null; // carpeta propia (pruebas, desarrollo, modo portátil)
   const dataDir = custom || defs.dataDir;
   const dbFile = path.join(dataDir, 'heavydiag.db');
-  let db, settings, audit, catalog, documents, sessions, importer, search;
+  let db, settings, audit, catalog, documents, sessions, importer, search, ai;
+  const secrets = opts.secrets || defaultStore();   // claves: Administrador de credenciales de Windows
 
   const libraryPath = () => settings.get('libraryPath') || opts.libraryDir || (custom ? path.join(dataDir, 'Biblioteca') : defs.libraryDir);
   const backupPath = () => settings.get('backupDir') || opts.backupDir || (custom ? path.join(dataDir, 'Respaldos') : defs.backupDir);
@@ -41,6 +44,7 @@ function createCore(opts = {}) {
     documents = documentsRepo(db, audit, libraryPath);
     search = searchRepo(db);
     sessions = sessionsRepo(db, audit, technician, (code, modelId) => search.matchCode(code, modelId));
+    ai = aiRepo({ db, audit, settings, sessions, search, secrets, fetch: opts.fetch || null });
     const listeners = importer ? Object.fromEntries(['progress', 'job', 'revision'].map(ev => [ev, importer.rawListeners(ev)])) : {};
     if (importer) importer.close();
     importer = new Importer(db, audit, libraryPath, { ocrEnabled: () => settings.get('ocr', true) !== false, langDir: () => ensureLangDir(dataDir) });
@@ -95,7 +99,7 @@ function createCore(opts = {}) {
     setSetting(key, value) {
       const allowed = ['theme', 'aiMode', 'consent', 'backupAuto', 'ocr', 'technician', 'activeMachine', 'collapsed', 'device'];
       if (!allowed.includes(key)) throw new Error('Ajuste no permitido.');
-      if (key === 'aiMode' && !['none', 'manual'].includes(value)) throw new Error('Ese modo de IA llega en la fase 05.');
+      if (key === 'aiMode' && !['none', 'manual', 'api'].includes(value)) throw new Error('Modo de IA no válido.');
       if (key === 'technician') value = String(value || '').trim().slice(0, 60);
       const before = settings.get(key);
       settings.set(key, value);
@@ -158,6 +162,15 @@ function createCore(opts = {}) {
     addMeasurement: (id, d) => sessions.addMeasurement(id, d),
     setSessionStatus: (id, status, conclusion) => sessions.setStatus(id, status, conclusion),
     saveExternalAnswer: (id, payload, response) => sessions.saveExternalAnswer(id, payload, response),
+    // Asistente con IA (fase 05)
+    aiStatus: () => ai.status(),
+    aiConfigure: cfg => ai.configure(cfg || {}),
+    aiSetKey: (provider, key) => ai.setKey(provider, key),
+    aiDeleteKey: provider => ai.deleteKey(provider),
+    aiPrepare: o => ai.prepare(o || {}),
+    aiDiscard: previewId => ai.discard(previewId),
+    aiSend: (previewId, o) => ai.send(previewId, o || {}),
+    aiHistory: o => ai.history(o || {}),
     recordReport(sessionId, filePath, bytes) {
       if (!sessionId) return null;
       const id = uuid();

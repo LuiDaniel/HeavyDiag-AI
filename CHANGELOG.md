@@ -1,5 +1,21 @@
 # Cambios
 
+## v0.5.0 — 2026-12-18
+**Fase 05 · Asistente con IA** — consultar a una IA con el contexto del caso y los manuales, sin perder el control de lo que sale de la computadora.
+
+### Agregado
+- Modo **API o local** del asistente con proveedor elegible: **Anthropic (Claude)**, **OpenAI (ChatGPT)** o **cualquier servidor compatible con la API de OpenAI**, incluida una **IA local sin internet** (Ollama, LM Studio, llama.cpp) u otras IA en línea. Modelo y servidor editables en Configuración.
+- **Clave en el Administrador de credenciales de Windows** (guardar y borrar desde Configuración); nunca en la base, el registro ni los errores.
+- **Vista previa obligatoria**: se muestra el texto exacto (instrucciones, contexto del caso y fragmentos) con el proveedor, el modelo y si va por internet o se queda en tu red; **Enviar** o **Cancelar**.
+- **Fragmentos de los manuales** (máx. 3, de las revisiones vigentes) con documento, revisión y página; también en el modo manual. Botones “Abrir” en la página y “Citar en el caso”.
+- **Respuesta citada**: marcas `[F1]`…`[F3]`, fuentes citadas, avisos de citas inexistentes, de **valores sin fuente** y de consulta sin evidencia documental. Se guarda en el caso como nota “Asistente · no verificado”.
+- Migración `0005_asistente_ia` (modelo, servidor, fragmentos y comprobaciones de cada envío).
+- 10 pruebas nuevas (50 en total): T13, T14, T15, citas, recuperación limitada, OpenAI y servidor local, direcciones seguras y comprobación de valores.
+
+### Cambiado
+- Las casillas del formulario del asistente se ven en fila (antes se apilaban centradas).
+- Configuración: “Pedir consentimiento” pasa a ser **siempre obligatorio** para el envío por API.
+
 ## v0.4.0 — 2026-12-07
 **Fase 04 · Biblioteca y buscador universal** — encontrar cualquier cosa escrita en los manuales y llegar a su página.
 

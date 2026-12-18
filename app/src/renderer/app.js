@@ -20,7 +20,7 @@ const S = {
   codeQ: '', codeModel: '', evq: '', evAll: false,
   composeKind: 'nota', safetyOk: false,
   report: null, reportDetail: null,
-  aiSession: null, aiDraft: '',
+  aiSession: null, aiQuestion: '', aiPreview: null, aiResult: null, aiBusy: false,
   collapsed: local.get('collapsed', false)
 };
 const model = id => D.models.find(m => m.id === id);
@@ -197,7 +197,7 @@ function shell() {
   const net = online();
   $('#netChip').className = 'chip net ' + (net ? 'ok' : 'warn');
   $('#netChip').innerHTML = `<span class="d"></span>${net ? 'Con red' : 'Sin red'}`;
-  const ai = D.settings.aiMode === 'manual' ? ['info', 'IA: modo manual'] : ['', 'IA: no configurada'];
+  const ai = { manual: ['info', 'IA: modo manual'], api: ['ok', 'IA: API o local'] }[AI_MODE()] || ['', 'IA: no configurada'];
   $('#aiChip').className = 'chip ' + ai[0];
   $('#aiChip').innerHTML = `<span class="d"></span>${ai[1]}`;
   $('#statusbar').innerHTML = `
@@ -383,7 +383,7 @@ VIEWS.inicio = () => {
         <div class="sysrow">${ic('db')}<span>Base de datos local</span><span class="tag ok">Lista · ${fmtSize(D.dbSize)}</span></div>
         <div class="sysrow">${ic('folder')}<span>Biblioteca</span><span class="mono faint" title="${esc(D.paths.libraryPath)}">${esc(D.paths.libraryPath)}</span></div>
         <div class="sysrow">${ic(online() ? 'wifi' : 'wifioff')}<span>Conexión</span>${online() ? '<span class="tag ok">Disponible</span>' : '<span class="tag warn">Sin red</span>'}</div>
-        <div class="sysrow">${ic('sparkle')}<span>Asistente IA</span>${D.settings.aiMode === 'manual' ? '<span class="tag info">Manual</span>' : '<button class="tag" data-go="asistente">No configurado</button>'}</div>
+        <div class="sysrow">${ic('sparkle')}<span>Asistente IA</span>${{ manual: '<span class="tag info">Manual</span>', api: '<span class="tag ok">API o local</span>' }[AI_MODE()] || '<button class="tag" data-go="asistente">No configurado</button>'}</div>
         <div class="sysrow">${ic('backup')}<span>Último respaldo</span><span class="faint">${D.lastBackup ? fmtWhen(D.lastBackup.created_at) : 'Ninguno'}</span></div>
         <div class="sysrow">${ic('cpu')}<span>Motor de diagnóstico</span>${pend('v0.2')}</div>
       </div>
@@ -803,51 +803,90 @@ VIEWS.diagramas = () => {
   <div class="card">${list.length ? list.map(resultRow).join('') : empty('schematic', 'Sin esquemas en la biblioteca', 'Clasifica un documento como “Esquema eléctrico” o “Esquema hidráulico” para verlo aquí.', `<button class="btn" data-go="biblioteca">${ic('library')}Ir a la biblioteca</button>`)}</div>`;
 };
 
-/* ═════════════ Asistente IA ═════════════ */
+/* ═════════════ Asistente IA (fase 05) ═════════════ */
+const AI_MODE = () => ['manual', 'api'].includes(D.settings.aiMode) ? D.settings.aiMode : 'none';
+const aiStatusC = () => cached('aiStatus', 'st', () => call('aiStatus'), () => render());
+/** Marca [F1] como chip y conserva los saltos de línea de la respuesta. */
+const aiAnswerHtml = t => esc(t).replace(/\[F(\d+)\]/g, '<span class="tag acc" style="padding:1px 6px">F$1</span>');
+function aiFragRows(frags, sessionId) {
+  if (!frags.length) return `<div class="noev">${ic('info')}<span><b>Sin fragmentos de los manuales.</b> Ninguna página indexada responde a esta pregunta${sessionId ? ' para el modelo del caso' : ''}. La IA debe indicar que falta evidencia y no dar valores.</span></div>`;
+  return `<div class="card list" style="margin-top:10px">${frags.map(f => {
+    const k = regHit({ revisionId: f.revisionId, page: f.page, title: f.title, printedLabel: f.printedLabel, documentId: f.documentId, snippet: f.text });
+    const ocr = f.textSource === 'ocr' ? ` · OCR${f.ocrConfidence != null ? ' ' + Math.round(f.ocrConfidence) + ' %' : ''}` : '';
+    return `<div class="li" style="cursor:default"><span class="ic">${ic('doc')}</span><span class="tx"><b>[F${f.n}] ${esc(f.title)}</b><small>${f.revisionLabel ? 'Rev. ' + esc(f.revisionLabel) + ' · ' : ''}${pageLabel(f.page, f.printedLabel)}${ocr}</small></span>
+      <span class="chips"><button class="btn sm ghost" data-act="openPage" data-h="${k}">${ic('ext')}Abrir</button>${sessionId ? `<button class="btn sm ghost" data-act="citeHit" data-h="${k}" data-s="${sessionId}">${ic('plus')}Citar en el caso</button>` : ''}</span></div>`;
+  }).join('')}</div>`;
+}
+function aiForm(mode) {
+  return `<div class="card pad" style="margin-top:14px"><div class="form">
+    <label>Caso<select class="inp" id="aiSess"><option value="">Sin caso (consulta general)</option>${D.sessions.map(s => `<option value="${s.id}" ${s.id === S.aiSession ? 'selected' : ''}>${esc(s.title)} · ${esc(s.machine_alias)}</option>`).join('')}</select></label>
+    <div class="checks">
+      <label class="check"><input type="checkbox" id="cx1" checked> Modelo de la máquina</label>
+      <label class="check"><input type="checkbox" id="cx2" checked> Notas y códigos del caso</label>
+      <label class="check"><input type="checkbox" id="cx3"> Mediciones registradas</label>
+      <label class="check"><input type="checkbox" id="cx4" checked> Fragmentos de mis manuales (máx. 3, con página)</label>
+    </div>
+    <label>Tu pregunta<textarea class="inp" id="aiq" placeholder="Ej. ¿Qué revisarías primero si el monitor no enciende pero el motor arranca?">${esc(S.aiQuestion || '')}</textarea></label>
+    <div><button class="btn primary" data-act="aiPrepare" data-k="${mode}">${ic('send')}${mode === 'api' ? 'Preparar envío' : 'Preparar consulta'}</button></div>
+  </div></div>`;
+}
 VIEWS.asistente = () => {
-  const mode = D.settings.aiMode === 'manual' ? 'manual' : 'none';
-  const modes = [['none', 'Desactivado'], ['manual', 'Manual']];
+  const mode = AI_MODE();
+  const modes = [['none', 'Desactivado'], ['manual', 'Manual'], ['api', 'API o local']];
   if (!S.aiSession || !D.sessions.some(s => s.id === S.aiSession)) S.aiSession = (D.sessions.find(s => s.status === 'abierto') || D.sessions[0] || {}).id || '';
-  const body = mode === 'none'
-    ? `<div class="banner"><span class="ic">${ic('info')}</span><div><b>El asistente está desactivado</b><p>HeavyDiag funciona completo sin IA. Activa el modo manual para preparar una consulta con el contexto de tu caso, pegarla tú mismo en ChatGPT y guardar la respuesta en el caso.</p>
-        <div class="chips" style="margin-top:12px"><button class="btn primary sm" data-act="aiMode" data-k="manual">Usar modo manual</button></div></div></div>`
-    : `<div class="banner"><span class="ic">${ic('copy')}</span><div><b>Modo manual</b><p>Nada se envía automáticamente. Copias la consulta, la pegas en ChatGPT y traes la respuesta, que queda marcada como “no verificada”.</p></div></div>
-      <div class="card pad" style="margin-top:14px"><div class="form">
-        <label>Caso<select class="inp" id="aiSess"><option value="">Sin caso (consulta general)</option>${D.sessions.map(s => `<option value="${s.id}" ${s.id === S.aiSession ? 'selected' : ''}>${esc(s.title)} · ${esc(s.machine_alias)}</option>`).join('')}</select></label>
-        <div class="checks">
-          <label class="check"><input type="checkbox" id="cx1" checked> Modelo de la máquina</label>
-          <label class="check"><input type="checkbox" id="cx2" checked> Notas y códigos del caso</label>
-          <label class="check"><input type="checkbox" id="cx3"> Mediciones registradas</label>
-        </div>
-        <label>Tu pregunta<textarea class="inp" id="aiq" placeholder="Ej. ¿Qué revisarías primero si el monitor no enciende pero el motor arranca?"></textarea></label>
-        <div><button class="btn primary" data-act="aiPrepare">${ic('send')}Preparar consulta</button></div>
-      </div></div>
-      ${S.aiDraft ? `<div class="manual card pad" style="margin-top:14px"><div class="sec-h" style="margin:0"><h3>Consulta preparada — esto es todo lo que saldrá de la app</h3><span class="sp"></span><button class="btn sm" data-act="copyDraft">${ic('copy')}Copiar</button></div>
-        <pre>${esc(S.aiDraft)}</pre><label class="form"><span class="faint" style="font-size:12.5px">Pega aquí la respuesta de ChatGPT</span><textarea class="inp" id="paste" placeholder="Respuesta…"></textarea></label>
+  const pv = S.aiPreview && S.aiPreview.target === (mode === 'api' ? 'api' : 'manual') ? S.aiPreview : null;
+  let body;
+  if (mode === 'none') {
+    body = `<div class="banner"><span class="ic">${ic('info')}</span><div><b>El asistente está desactivado</b><p>HeavyDiag funciona completo sin IA. Puedes preparar consultas para pegarlas tú mismo en ChatGPT (manual) o conectar una IA: en línea por API (Claude, ChatGPT u otra) o una IA local en tu computadora, sin internet.</p>
+      <div class="chips" style="margin-top:12px"><button class="btn primary sm" data-act="aiMode" data-k="api">Conectar una IA</button><button class="btn sm" data-act="aiMode" data-k="manual">Usar modo manual</button></div></div></div>`;
+  } else if (mode === 'manual') {
+    body = `<div class="banner"><span class="ic">${ic('copy')}</span><div><b>Modo manual</b><p>Nada se envía automáticamente. Copias la consulta, la pegas en ChatGPT y traes la respuesta, que queda marcada como “no verificada”.</p></div></div>
+      ${aiForm('manual')}
+      ${pv ? `<div class="manual card pad" style="margin-top:14px"><div class="sec-h" style="margin:0"><h3>Consulta preparada — esto es todo lo que saldrá de la app</h3><span class="sp"></span><button class="btn sm" data-act="copyDraft">${ic('copy')}Copiar</button></div>
+        ${aiFragRows(pv.fragments, pv.sessionId)}
+        <pre>${esc(pv.text)}</pre><label class="form"><span class="faint" style="font-size:12.5px">Pega aquí la respuesta de ChatGPT</span><textarea class="inp" id="paste" placeholder="Respuesta…"></textarea></label>
         <div><button class="btn primary sm" data-act="savePaste">${ic('check')}Guardar en el caso</button></div></div>` : ''}`;
+  } else {
+    const c = aiStatusC();
+    const st = c.value;
+    const head = !st ? `<div class="card pad">${c.error ? esc(c.error) : 'Leyendo la configuración…'}</div>` : `
+      <div class="card"><div class="set-row"><span class="ic" style="background:${st.endpoint && st.endpoint.local ? '#14B8A6' : '#A855F7'}">${ic(st.endpoint && st.endpoint.local ? 'cpu' : 'sparkle')}</span>
+        <span class="tx"><b>${esc(st.providers[st.provider].label)} · ${esc(st.model || 'sin modelo')}</b><small>${st.endpoint ? `${esc(st.endpoint.host)} · ${st.endpoint.local ? 'en esta computadora o tu red: funciona sin internet' : 'por internet'}` : esc(st.endpointError || '')}${st.providers[st.provider].needsKey ? ` · ${st.keys[st.provider] ? 'clave guardada en el Administrador de credenciales' : 'falta la clave'}` : ''}</small></span>
+        ${st.ready ? `<span class="tag ok">${ic('checkc')}Lista</span>` : `<button class="btn sm primary" data-go="configuracion">Configurar</button>`}</div></div>
+      ${st.ready ? '' : `<div class="banner warn" style="margin-top:14px"><span class="ic">${ic('alert')}</span><div><b>Falta configurar la conexión</b><p>${!st.secretStore.available && st.providers[st.provider].needsKey ? 'Guardar claves requiere la app de escritorio en Windows.' : `En Configuración elige el proveedor${st.providers[st.provider].needsKey ? ' y guarda su clave' : ', el servidor'} y el modelo.`} Mientras tanto el modo manual sigue disponible.</p></div></div>`}`;
+    const r = S.aiResult;
+    const ck = r && r.checks;
+    body = `${head}
+      ${aiForm('api')}
+      ${pv ? `<div class="manual card pad" style="margin-top:14px">
+        <div class="sec-h" style="margin:0"><h3>Vista previa — esto es exactamente lo que se enviará</h3></div>
+        <p class="muted" style="margin:0">A <b>${esc(pv.providerLabel)}</b> · modelo <b>${esc(pv.model)}</b> · ${esc(pv.endpoint.host)} ${pv.endpoint.local ? '<span class="tag ok">Sin internet</span>' : '<span class="tag warn">Por internet</span>'}. Nada sale hasta que pulses Enviar.</p>
+        ${aiFragRows(pv.fragments, pv.sessionId)}
+        <pre style="max-height:320px">${esc(pv.text)}</pre>
+        <div class="chips"><button class="btn primary" data-act="aiSend" ${S.aiBusy ? 'disabled' : ''}>${ic('send')}${S.aiBusy ? 'Enviando…' : 'Enviar'}</button><button class="btn ghost" data-act="aiDiscard" ${S.aiBusy ? 'disabled' : ''}>Cancelar</button></div></div>` : ''}
+      ${r ? `<div class="card pad" style="margin-top:14px">
+        <div class="sec-h" style="margin:0"><h3>Respuesta</h3><span class="tag warn">${ic('alert')}No verificada</span><span class="sp"></span><span class="faint" style="font-size:12px">${esc(r.provider)} · ${esc(r.model)}</span></div>
+        <div style="white-space:pre-wrap;line-height:1.55;margin-top:10px">${aiAnswerHtml(r.answer)}</div>
+        ${ck.noFragments ? `<div class="noev">${ic('info')}<span><b>Sin evidencia documental.</b> La consulta no llevó fragmentos de tus manuales: nada de esta respuesta está respaldado por un documento.</span></div>` : ''}
+        ${ck.unsupportedValues.length ? `<div class="noev">${ic('alert')}<span><b>Valores sin fuente:</b> ${ck.unsupportedValues.map(esc).join(', ')}. No aparecen en los fragmentos enviados: no los uses sin comprobarlos en el manual aplicable.</span></div>` : ''}
+        ${ck.unknownCitations.length ? `<div class="noev">${ic('alert')}<span><b>Citas inexistentes:</b> ${ck.unknownCitations.map(n => 'F' + n).join(', ')}. La IA citó fragmentos que no se enviaron.</span></div>` : ''}
+        ${r.truncated ? `<div class="noev">${ic('info')}<span>La respuesta se cortó por su longitud.</span></div>` : ''}
+        ${r.fragments.length ? `<h3 style="margin:14px 0 0;font-size:13px">Fuentes ${ck.cited.length ? `citadas: ${ck.cited.map(n => 'F' + n).join(', ')}` : '(la respuesta no citó ninguna)'}</h3>${aiFragRows(r.fragments.filter(f => ck.cited.includes(f.n)).length ? r.fragments.filter(f => ck.cited.includes(f.n)) : r.fragments, r.sessionId)}` : ''}
+        ${r.sessionId ? `<p class="faint" style="font-size:12.5px;margin:10px 0 0">Guardada en el caso como nota del asistente, no verificada. <button class="btn sm ghost" data-act="openSession" data-id="${r.sessionId}">Ir al caso</button></p>` : ''}
+      </div>` : ''}`;
+  }
   return `
-  <div class="ph"><div><h1>Asistente IA</h1><p>Consulta con el contexto de tu caso. Tú decides qué sale de esta computadora.</p></div><span class="sp"></span>
+  <div class="ph"><div><h1>Asistente IA</h1><p>Consulta con el contexto de tu caso y tus manuales. Tú decides qué sale de esta computadora.</p></div><span class="sp"></span>
     <div class="seg">${modes.map(([k, t]) => `<button data-act="aiMode" data-k="${k}" aria-pressed="${mode === k}">${t}</button>`).join('')}</div></div>
   <div style="max-width:820px">${body}
     <div class="card" style="margin-top:14px">
-      <div class="set-row"><span class="ic" style="background:#64748B">${ic('sparkle')}</span><span class="tx"><b>En línea con API oficial</b><small>Envío directo con consentimiento previo y clave guardada de forma segura</small></span>${pend('Fase 05')}</div>
-      <div class="set-row"><span class="ic" style="background:#64748B">${ic('cpu')}</span><span class="tx"><b>IA local</b><small>Modelo dentro de tu computadora, sin internet</small></span>${pend('v0.4')}</div>
+      <div class="set-row"><span class="ic" style="background:#64748B">${ic('cpu')}</span><span class="tx"><b>IA integrada en HeavyDiag</b><small>Modelo dentro del programa, sin instalar nada aparte. Hoy puedes usar una IA local con Ollama o LM Studio en modo “API o local”.</small></span>${pend('Fase 08')}</div>
     </div></div>`;
 };
-async function aiContext(q) {
-  const lines = ['Consulta técnica (preparada con HeavyDiag AI)', ''];
-  const sid = $('#aiSess') ? $('#aiSess').value : '';
-  const s = sid ? await call('getSession', sid) : null;
-  if (s && $('#cx1').checked) lines.push(`Máquina: ${modelLabel(s.model_id)} (${(model(s.model_id) || {}).equipment_type || ''}). Serie: sin verificar.`);
-  if (s && $('#cx2').checked) {
-    lines.push(`Caso: ${s.title}.`);
-    s.notes.filter(n => n.author === 'tecnico').forEach(n => lines.push(`Observación: ${n.body}`));
-    if (s.codes.length) lines.push('Códigos leídos: ' + s.codes.map(c => c.code_text).join(', '));
-  }
-  if (s && $('#cx3').checked) lines.push(s.measurements.length ? 'Mediciones: ' + s.measurements.map(x => `${s.steps.find(st => st.id === x.step_id)?.title || x.quantity}: ${x.value} ${x.unit}`).join('; ') : 'Mediciones: ninguna registrada.');
-  lines.push('', 'Pregunta: ' + q, '', 'Cita fuentes verificables y marca como incierto lo que no puedas respaldar. No inventes valores técnicos.');
-  return lines.join('\n');
-}
+AFTER.asistente = () => {
+  const q = $('#aiq'); if (q) q.addEventListener('input', e => { S.aiQuestion = e.target.value; });
+  const s = $('#aiSess'); if (s) s.addEventListener('change', e => { S.aiSession = e.target.value; });
+};
 
 /* ═════════════ Historial ═════════════ */
 VIEWS.historial = () => {
@@ -907,6 +946,30 @@ VIEWS.informes = () => {
 };
 
 /* ═════════════ Configuración ═════════════ */
+/** Grupo “Inteligencia artificial”: modo, proveedor, modelo, servidor y clave (la clave nunca se muestra ni se lee de vuelta). */
+function aiSettings(st, row) {
+  const c = aiStatusC(); const a = c.value;
+  const mode = AI_MODE();
+  const modeSel = row('Modo del asistente', 'Desactivado, manual (copiar y pegar con ChatGPT) o conectado: por API en línea o con una IA local sin internet', '#A855F7', 'sparkle',
+    `<select class="inp" style="width:170px" id="aiSel">${[['none', 'Desactivado'], ['manual', 'Manual'], ['api', 'API o local']].map(([k, t]) => `<option value="${k}" ${mode === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`);
+  if (!a) return modeSel + row('Conexión', c.error ? esc(c.error) : 'Leyendo…', '#64748B', 'info', '');
+  const p = a.providers[a.provider];
+  const keyRow = a.provider === 'compatible' && !a.keys.compatible
+    ? row('Clave de API', 'Opcional: los servidores locales (Ollama, LM Studio) no la piden. Para una IA en línea, pega aquí su clave.', '#F59E0B', 'key', keyInput())
+    : row('Clave de API', a.keys[a.provider] ? `Guardada en el ${esc(a.secretStore.kind)}. HeavyDiag no la muestra ni la guarda en su base.`
+        : a.secretStore.available ? `Se guarda en el ${esc(a.secretStore.kind)}, nunca en la base de datos.${p.keyUrl ? ` <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener">Obtener una clave</a>` : ''}` : 'Guardar claves requiere la app de escritorio en Windows.',
+      '#F59E0B', 'key', a.keys[a.provider] ? `<button class="btn sm ghost" data-act="aiDeleteKey" data-k="${a.provider}">${ic('trash')}Borrar</button>` : a.secretStore.available ? keyInput() : '');
+  function keyInput() { return `<div class="inline-input"><input class="inp" id="aiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Pega la clave"><button class="btn sm" data-act="aiSaveKey" data-k="${a.provider}">Guardar</button></div>`; }
+  return modeSel
+    + row('Proveedor', 'Claude y ChatGPT por su API oficial, o cualquier servidor compatible con la API de OpenAI: IA local (Ollama, LM Studio) u otras IA en línea', '#6366F1', 'cpu',
+      `<select class="inp" style="width:230px" id="aiProv">${Object.entries(a.providers).map(([k, v]) => `<option value="${k}" ${a.provider === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select>`)
+    + row('Modelo', p.defaultModel ? `Nombre exacto del modelo. Predeterminado: ${esc(p.defaultModel)}` : 'Nombre exacto del modelo en tu servidor (ej. el que muestra “ollama list”)', '#6366F1', 'sparkle',
+      `<div class="inline-input"><input class="inp" id="aiModel" maxlength="120" spellcheck="false" placeholder="${esc(p.defaultModel || 'modelo')}" value="${esc(a.model)}"><button class="btn sm" data-act="aiSaveModel">Guardar</button></div>`)
+    + (a.provider === 'compatible' ? row('Servidor', `Ollama: http://127.0.0.1:11434/v1 · LM Studio: http://127.0.0.1:1234/v1 · otra IA en línea: su dirección https://…/v1${a.endpoint ? ` · ${a.endpoint.local ? 'sin internet' : 'por internet'}` : ''}`, '#14B8A6', 'wifi',
+      `<div class="inline-input"><input class="inp" id="aiUrl" spellcheck="false" value="${esc(a.baseUrl)}"><button class="btn sm" data-act="aiSaveUrl">Guardar</button></div>`) : '')
+    + keyRow
+    + row('Vista previa antes de enviar', 'Siempre: ves exactamente qué texto saldrá y nada se envía hasta que pulses Enviar', '#F59E0B', 'shield', '<span class="tag ok">Obligatoria</span>');
+}
 VIEWS.configuracion = () => {
   const st = D.settings;
   const sw = (k, label, sub, color, icon) => `<div class="set-row"><span class="ic" style="background:${color}">${ic(icon)}</span><span class="tx"><b>${label}</b><small>${sub}</small></span>
@@ -932,21 +995,20 @@ VIEWS.configuracion = () => {
     ${row('Restaurar', 'Verifica cada archivo antes de restaurar y guarda una copia de la base actual', '#64748B', 'history', desk ? `<button class="btn sm" data-act="restore">Elegir respaldo…</button>` : pend('Solo en escritorio'))}
   </div></div>
   <div class="set-g"><h3>Inteligencia artificial</h3><div class="card">
-    ${row('Modo del asistente', 'Desactivado o manual (copiar y pegar con ChatGPT)', '#A855F7', 'sparkle', `<select class="inp" style="width:170px" id="aiSel"><option value="none" ${st.aiMode !== 'manual' ? 'selected' : ''}>Desactivado</option><option value="manual" ${st.aiMode === 'manual' ? 'selected' : ''}>Manual</option></select>`)}
-    ${sw('consent', 'Pedir consentimiento antes de enviar', 'Muestra exactamente qué texto saldrá de esta computadora', '#F59E0B', 'shield')}
-    ${row('En línea con API y clave segura', 'Clave en el Administrador de credenciales de Windows', '#64748B', 'key', pend('Fase 05'))}
+    ${aiSettings(st, row)}
   </div></div>
   <div class="set-g"><h3>Apariencia</h3><div class="card">
     ${row('Tema', 'Oscuro industrial o claro', '#334155', st.theme === 'light' ? 'sun' : 'moon', `<div class="seg"><button data-act="theme" data-k="dark" aria-pressed="${st.theme !== 'light'}">Oscuro</button><button data-act="theme" data-k="light" aria-pressed="${st.theme === 'light'}">Claro</button></div>`)}
   </div></div>
   <div class="set-g"><h3>Acerca de</h3><div class="card">
-    ${row('HeavyDiag AI', `Versión ${esc(D.version)} · Fase 02 · ${desk ? 'Windows x64' : 'modo navegador (desarrollo)'}`, '#F2BD2B', 'info', '')}
+    ${row('HeavyDiag AI', `Versión ${esc(D.version)} · Fase 05 · ${desk ? 'Windows x64' : 'modo navegador (desarrollo)'}`, '#F2BD2B', 'info', '')}
     ${row('Carpeta de datos', `<span class="path">${esc(D.paths.dataDir)}</span>`, '#64748B', 'folder', desk ? `<button class="btn sm ghost" data-act="openDir" data-k="data">Abrir</button>` : '')}
   </div></div>
   </div>`;
 };
 AFTER.configuracion = () => {
-  $('#aiSel').addEventListener('change', e => setSetting('aiMode', e.target.value, 'Modo del asistente actualizado'));
+  $('#aiSel').addEventListener('change', e => { S.aiPreview = null; S.aiResult = null; setSetting('aiMode', e.target.value, 'Modo del asistente actualizado'); });
+  const pv = $('#aiProv'); if (pv) pv.addEventListener('change', e => ACT.aiProvider(e.target.value));
   $('#techName').addEventListener('keydown', e => { if (e.key === 'Enter') ACT.saveTech(); });
 };
 async function setSetting(k, v, msg) { await run(() => call('setSetting', k, v), msg); await refresh(); }
@@ -1275,17 +1337,40 @@ const ACT = {
     const s = S.reportDetail; const name = `Informe ${s.title}`.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80);
     const p = await run(() => hd.exportPdf(reportHtml(s, true), name, s.id)); if (p) { toast('Informe guardado'); await refresh(); }
   },
-  aiMode: b => setSetting('aiMode', b.dataset.k, b.dataset.k === 'manual' ? 'Modo manual activado' : 'Asistente desactivado'),
-  aiPrepare: async () => {
+  aiMode: async b => { S.aiPreview = null; S.aiResult = null; await setSetting('aiMode', b.dataset.k, { none: 'Asistente desactivado', manual: 'Modo manual activado', api: 'Modo API o local activado' }[b.dataset.k]); },
+  aiPrepare: async b => {
     const q = $('#aiq').value.trim(); if (!q) { $('#aiq').focus(); return toast('Escribe tu pregunta', 'warn'); }
-    S.aiSession = $('#aiSess').value; S.aiDraft = await aiContext(q); render();
+    S.aiSession = $('#aiSess').value; S.aiQuestion = q; S.aiResult = null;
+    if (S.aiPreview && S.aiPreview.target === 'api') call('aiDiscard', S.aiPreview.id).catch(() => {});
+    S.aiPreview = await run(() => call('aiPrepare', { question: q, sessionId: S.aiSession || null, target: b.dataset.k,
+      include: { model: $('#cx1').checked, notes: $('#cx2').checked, measurements: $('#cx3').checked }, fragments: $('#cx4').checked }));
+    render();
   },
-  copyDraft: async () => { try { await navigator.clipboard.writeText(S.aiDraft); toast('Consulta copiada. Pégala en ChatGPT.'); } catch { toast('No se pudo copiar: selecciona el texto', 'warn'); } },
+  aiSend: async () => {
+    const pv = S.aiPreview; if (!pv || S.aiBusy) return;
+    S.aiBusy = true; render();
+    try {
+      S.aiResult = await run(() => call('aiSend', pv.id, { confirmed: true, hash: pv.hash }));
+      S.aiPreview = null; S.aiQuestion = '';
+      D = await call('snapshot');
+    } catch { S.aiPreview = null; } finally { S.aiBusy = false; render(); }
+  },
+  aiDiscard: async () => { if (S.aiPreview) await run(() => call('aiDiscard', S.aiPreview.id), 'Envío cancelado: no salió nada'); S.aiPreview = null; render(); },
+  copyDraft: async () => { try { await navigator.clipboard.writeText(S.aiPreview.text); toast('Consulta copiada. Pégala en ChatGPT.'); } catch { toast('No se pudo copiar: selecciona el texto', 'warn'); } },
   savePaste: async () => {
     const t = $('#paste').value.trim(); if (!t) return toast('Pega primero la respuesta', 'warn');
-    await run(() => call('saveExternalAnswer', S.aiSession || null, S.aiDraft, t), S.aiSession ? 'Respuesta guardada en el caso como “no verificada”' : 'Respuesta registrada');
-    S.aiDraft = ''; await refresh();
+    await run(() => call('saveExternalAnswer', S.aiPreview.sessionId || null, S.aiPreview.text, t), S.aiPreview.sessionId ? 'Respuesta guardada en el caso como “no verificada”' : 'Respuesta registrada');
+    S.aiPreview = null; S.aiQuestion = ''; await refresh();
   },
+  aiProvider: async v => { await run(() => call('aiConfigure', { provider: v }), 'Proveedor cambiado'); await refresh(); },
+  aiSaveModel: async () => { await run(() => call('aiConfigure', { model: $('#aiModel').value }), 'Modelo guardado'); await refresh(); },
+  aiSaveUrl: async () => { await run(() => call('aiConfigure', { baseUrl: $('#aiUrl').value }), 'Servidor guardado'); await refresh(); },
+  aiSaveKey: async b => {
+    const i = $('#aiKey'); const v = i.value.trim(); if (!v) { i.focus(); return toast('Pega la clave', 'warn'); }
+    b.disabled = true;
+    try { await run(() => call('aiSetKey', b.dataset.k, v), 'Clave guardada en el Administrador de credenciales de Windows'); i.value = ''; await refresh(); } finally { b.disabled = false; }
+  },
+  aiDeleteKey: async b => { await run(() => call('aiDeleteKey', b.dataset.k), 'Clave borrada'); await refresh(); },
   hist: b => { S.histFilter = b.dataset.k; render(); },
   toggle: async b => { const k = b.dataset.k; b.setAttribute('aria-checked', !D.settings[k]); await setSetting(k, !D.settings[k]); },
   theme: async b => { hd.setTheme(b.dataset.k); await setSetting('theme', b.dataset.k); },

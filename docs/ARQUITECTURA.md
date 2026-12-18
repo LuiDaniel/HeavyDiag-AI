@@ -42,8 +42,6 @@ Previstas para fases siguientes (por comprobar en el equipo antes de fijarlas, r
 
 | Capa | Propuesta | Fase |
 |---|---|---|
-| Credenciales | `safeStorage` de Electron (DPAPI de Windows) | 05 |
-| IA en línea | API oficial configurable, con `ConsentGate` | 05 |
 | IA local | llama.cpp (GGUF) | 08 |
 | Instalador | Instalador (NSIS) con icono propio, acceso directo y firma digital. Hoy: carpeta portátil con `HeavyDiag AI.exe` (`npm run empaquetar`) | 10 |
 
@@ -115,14 +113,16 @@ Resultado (documento · revisión · página · extracto) ─► "Abrir en pág.
 ```
 La interfaz llama a `searchContent`, `faultCodes`, `citeInSession`, `uncite` y `rebuildIndex` por `hd.call`, y a `hd.openAtPage(revisión, página, título)` para el visor.
 
-## IA y privacidad
-1. La IA no accede a archivos: solo recibe fragmentos que el dominio selecciona (máx. 3) y el usuario aprueba.
-2. `ConsentGate` muestra el texto exacto; se guarda en `ai_exchanges`.
-3. Las respuestas se marcan “no verificadas” y nunca sobrescriben datos técnicos.
-4. Sin red, el asistente informa que no está disponible; el resto de la app sigue funcionando.
+## IA y privacidad (fase 05)
+Código: `core/ai.js` (vista previa, envío, comprobación de citas), `core/ai-providers.js` (Anthropic, OpenAI y servidores compatibles con la API de OpenAI), `core/credman.js` (Administrador de credenciales de Windows) y `search.fragments()` (recuperación limitada).
+1. La IA no accede a archivos: solo recibe hasta 3 fragmentos literales que el núcleo selecciona y el técnico aprueba.
+2. `aiPrepare` arma el texto exacto y lo congela (proveedor, modelo, servidor, hash); `aiSend` solo envía esa vista previa, una vez, con `confirmed: true`. Lo enviado se guarda en `ai_exchanges` con los fragmentos y las comprobaciones.
+3. Las claves van al Administrador de credenciales de Windows (`HeavyDiag AI/<proveedor>`); la interfaz puede guardarlas o borrarlas, nunca leerlas. La red se usa solo en el proceso principal.
+4. Las respuestas se marcan “no verificadas”, se comprueban sus citas y valores, y nunca sobrescriben datos técnicos.
+5. Sin internet, el asistente sigue funcionando con una IA local (servidor en la computadora o la red); con los proveedores en línea informa el error y el resto de la app sigue funcionando.
 
 ## Sin red (offline)
-Catálogo, importación local, búsqueda, visor, sesiones e informes funcionan sin conexión. Solo el modo IA en línea la necesita.
+Catálogo, importación local, búsqueda, visor, sesiones e informes funcionan sin conexión. Solo los proveedores de IA en línea la necesitan; una IA local (Ollama, LM Studio) funciona sin internet.
 
 ## Del prototipo a la app
 - La interfaz de `prototipo/` se trasladó a `app/src/renderer/`: mismos tokens de diseño, componentes, resortes y vista celular.
